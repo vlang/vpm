@@ -75,6 +75,13 @@
                     </svg>
                     Delete
                 </a>
+                @if ctx.cur_user.is_admin && !pkg.is_top_level()
+                <form class="flex" action="/packages/@pkg.name/make_top_level" method="POST"
+                    onsubmit="return confirm('Rename @pkg.name to a top-level package? Installing it as @pkg.name will stop working.')">
+                    <input class="button text-dark-grey whitespace-nowrap bg-off-white cursor-pointer" type="submit"
+                        value="Make top-level">
+                </form>
+                @end
             </div>
             @end
             <h3 class="mb-1 text-primary leading-8">About</h3>

@@ -153,3 +153,9 @@ pub fn (p PackagesRepo) update_package_info(package_id int, name string, url str
 		update Package set name = name, url = url, description = description where id == package_id
 	}!
 }
+
+pub fn (p PackagesRepo) update_package_name(package_id int, name string) ! {
+	sql p.db {
+		update Package set name = name where id == package_id
+	}!
+}

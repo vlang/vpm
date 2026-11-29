@@ -340,6 +340,8 @@ struct FakePackagesRepoForDelete {
 	pkg                 Package
 	delete_calls        &int
 	last_delete_user_id &int = unsafe { nil }
+	existing_names      []string
+	renamed_to          &string = unsafe { nil }
 }
 
 fn (r FakePackagesRepoForDelete) all() []Package {
@@ -347,6 +349,11 @@ fn (r FakePackagesRepoForDelete) all() []Package {
 }
 
 fn (r FakePackagesRepoForDelete) get(name string) !Package {
+	if name in r.existing_names {
+		return Package{
+			name: name
+		}
+	}
 	return error('not found')
 }
 
@@ -406,6 +413,15 @@ fn (r FakePackagesRepoForDelete) get_most_downloaded_packages() []Package {
 fn (r FakePackagesRepoForDelete) update_package_stars(package_id int, stars int) ! {}
 
 fn (r FakePackagesRepoForDelete) update_package_info(package_id int, name string, url string, description string) ! {
+}
+
+fn (r FakePackagesRepoForDelete) update_package_name(package_id int, name string) ! {
+	if !isnil(r.renamed_to) {
+		p := r.renamed_to
+		unsafe {
+			*p = name
+		}
+	}
 }
 
 // Deleting an organization package requires current repository access.
@@ -628,4 +644,84 @@ fn test_delete_rejects_non_owner_before_repo_check() {
 		return
 	}
 	assert false, 'a non-owner caller must not be able to delete this package'
+}
+
+fn top_level_use_case(pkg Package, existing_names []string, renamed_to &string) UseCase {
+	mut delete_calls := 0
+	return UseCase{
+		categories:    FakeCategoriesRepoForDelete{}
+		packages:      FakePackagesRepoForDelete{
+			pkg:            pkg
+			delete_calls:   &delete_calls
+			existing_names: existing_names
+			renamed_to:     renamed_to
+		}
+		users:         FakeUsersRepoForDelete{}
+		organizations: FakeOrganizationsRepoForDelete{}
+	}
+}
+
+// Admins can drop the owner prefix so the package installs by its bare name.
+fn test_make_top_level_strips_owner_prefix() {
+	mut renamed_to := ''
+	u := top_level_use_case(Package{ id: 7, name: 'someone.coollib' }, [], &renamed_to)
+	new_name := u.make_top_level(7, User{ username: 'medvednikov', is_admin: true }) or {
+		assert false, 'admin should be able to make a package top-level: ${err}'
+		return
+	}
+	assert new_name == 'coollib'
+	assert renamed_to == 'coollib'
+}
+
+fn test_make_top_level_rejects_non_admin() {
+	mut renamed_to := ''
+	u := top_level_use_case(Package{ id: 7, name: 'someone.coollib', user_id: 42 }, [],
+		&renamed_to)
+	u.make_top_level(7, User{ id: 42, username: 'someone' }) or {
+		assert err.msg().contains('only admins')
+		assert renamed_to == ''
+		return
+	}
+	assert false, 'non-admins must not make packages top-level'
+}
+
+fn test_make_top_level_rejects_taken_name() {
+	mut renamed_to := ''
+	u := top_level_use_case(Package{ id: 7, name: 'someone.ui' }, ['ui'], &renamed_to)
+	u.make_top_level(7, User{ username: 'medvednikov', is_admin: true }) or {
+		assert err.msg().contains('already exists')
+		assert renamed_to == ''
+		return
+	}
+	assert false, 'must not take a bare name that is already used'
+}
+
+fn test_make_top_level_rejects_already_top_level() {
+	mut renamed_to := ''
+	u := top_level_use_case(Package{ id: 7, name: 'ui' }, [], &renamed_to)
+	u.make_top_level(7, User{ username: 'medvednikov', is_admin: true }) or {
+		assert err.msg().contains('already top-level')
+		assert renamed_to == ''
+		return
+	}
+	assert false, 'a bare package is already top-level'
+}
+
+fn test_edited_package_name_keeps_owner_prefix() {
+	pkg := Package{
+		name: 'someone.oldname'
+	}
+	assert edited_package_name(pkg, 'newname', 'someone', false) == 'someone.newname'
+	assert edited_package_name(pkg, 'newname', 'acme', true) == 'acme.newname'
+}
+
+// Editing a top-level package must not re-add an owner prefix, and only admins
+// may rename it.
+fn test_edited_package_name_keeps_top_level_bare() {
+	pkg := Package{
+		name: 'ui'
+	}
+	assert edited_package_name(pkg, 'ui', 'vlang', true) == 'ui'
+	assert edited_package_name(pkg, 'gui', 'vlang', true) == 'gui'
+	assert edited_package_name(pkg, 'json', 'someone', false) == 'ui'
 }

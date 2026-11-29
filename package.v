@@ -197,6 +197,25 @@ pub fn (mut app App) perform_delete(mut ctx Context, name string) veb.Result {
 	return ctx.redirect('/')
 }
 
+// make_top_level lets an admin drop the owner prefix from a package name
+// (`owner.pkg` -> `pkg`) so it can be installed with `v install pkg`.
+@['/packages/:name/make_top_level'; post]
+pub fn (mut app App) make_top_level(mut ctx Context, name string) veb.Result {
+	if !ctx.cur_user.is_admin {
+		return ctx.redirect('/packages/${name}')
+	}
+	pkg := app.packages().get(name) or { return ctx.redirect('/') }
+	new_name := app.packages().make_top_level(pkg.id, ctx.cur_user) or {
+		log.error()
+			.add('error', err.str())
+			.add('name', name)
+			.add('user_id', ctx.cur_user.id)
+			.msg('error making package top-level')
+		return ctx.text(err.msg())
+	}
+	return ctx.redirect('/packages/${new_name}')
+}
+
 fn (ctx &Context) is_able_to_edit(pkg Package) bool {
 	return ctx.cur_user.is_admin || ctx.cur_user.id == pkg.user_id
 }

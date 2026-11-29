@@ -25,6 +25,12 @@ pub fn (p Package) format_name() string {
 	return p.name
 }
 
+// is_top_level reports whether the package is installed by its bare name
+// (`v install ui`) rather than with an owner prefix (`v install owner.ui`).
+pub fn (p Package) is_top_level() bool {
+	return !p.name.contains('.')
+}
+
 pub fn (p Package) belongs_to_user(user_id int) bool {
 	return p.user_id == user_id
 }

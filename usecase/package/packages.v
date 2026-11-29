@@ -49,6 +49,7 @@ pub interface PackagesRepo {
 	get_most_downloaded_packages() []Package
 	update_package_stars(package_id int, stars int) !
 	update_package_info(package_id int, name string, url string, description string) !
+	update_package_name(package_id int, name string) !
 }
 
 pub interface UsersRepo {
@@ -372,8 +373,40 @@ pub fn (u UseCase) update_package_info(package_id int, name string, url string, 
 			return err
 		}
 	}
-	u.packages.update_package_info(package_id, pkg_prefix + '.' + name.limit(max_name_len),
-		repo_url, description)!
+	u.packages.update_package_info(package_id, edited_package_name(pkg, name, pkg_prefix,
+		caller_is_admin), repo_url, description)!
+}
+
+// edited_package_name returns the stored name for a package after an edit.
+// Owner-prefixed packages keep the `prefix.name` form. Top-level packages stay
+// bare, and only admins may rename them, so owners can't claim other bare names.
+fn edited_package_name(pkg Package, name string, pkg_prefix string, caller_is_admin bool) string {
+	if pkg.is_top_level() {
+		return if caller_is_admin { name.limit(max_name_len) } else { pkg.name }
+	}
+	return pkg_prefix + '.' + name.limit(max_name_len)
+}
+
+// make_top_level drops the owner prefix from a package name (`owner.pkg` -> `pkg`)
+// so it can be installed with `v install pkg`. Only admins may do this.
+// It returns the new package name.
+pub fn (u UseCase) make_top_level(package_id int, caller User) !string {
+	if !caller.is_admin {
+		return error('only admins can make packages top-level')
+	}
+	pkg := u.packages.get_by_id(package_id)!
+	if pkg.is_top_level() {
+		return error('package "${pkg.name}" is already top-level')
+	}
+	new_name := pkg.name.all_after_first('.')
+	if new_name.contains('.') || !is_valid_mod_name(new_name.to_lower()) {
+		return error('"${new_name}" is not a valid top-level package name')
+	}
+	if existing := u.packages.get(new_name) {
+		return error('a package named "${existing.name}" already exists')
+	}
+	u.packages.update_package_name(pkg.id, new_name)!
+	return new_name
 }
 
 pub fn check_vcs(url string, username string, is_admin bool) !string {
