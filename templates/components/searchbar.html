@@ -1,12 +1,7 @@
-<form class="flex basis-[36.25rem] rounded-lg focus-within:outline outline-offset-0 outline-2 bg-off-white h-12"
-    action="/search">
-    <label class="flex-1 px-5 py-2 box-border flex gap-4 items-center text-grey">
-        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
-            <use href="#search_icon"></use>
-        </svg>
-		<!-- TODO q -->
-        <input class="flex-1 appearance-none focus:text-general focus:border-0 focus:outline-none bg-transparent"
-            name="q" type="search" placeholder="Search" pattern="[A-Za-z0-9-.]{(1, 100)}" value="@{ctx.query['q']}"
-            title="Must match rules of github repo naming">
-    </label>
+<form class="registry-search" action="/search" role="search">
+    <label class="sr-only" for="registry-query">Search packages</label>
+    <input id="registry-query" name="q" type="search" placeholder="Search packages…" maxlength="100" value="@{ctx.query['q']}" />
+    <button type="submit" aria-label="Search packages">
+        <svg aria-hidden="true" width="19" height="19"><use href="#search_icon"></use></svg>
+    </button>
 </form>

@@ -4,80 +4,50 @@ module.exports = {
     theme: {
         colors: {
             primary: {
-                DEFAULT: "#559FFF",
-                dark: "#4887D9",
-                darker: "#4078BF"
+                DEFAULT: "#a9cefa",
+                dark: "#c3dfff",
+                darker: "#91b8e8"
             },
-            general: "#161616",
-            grey: "#B6B6B6",
-            "dark-grey": "#626262",
-            "off-white": "#F0F0F0",
-            sub: "#7A7A7A",
-            night: "#161616",
+            general: "#edf0f5",
+            grey: "#939ba9",
+            "dark-grey": "#c3cedd",
+            "off-white": "#252a32",
+            sub: "#a0a8b5",
+            night: "#0d1723",
             disabled: "#D9D9D9",
             "light-grey": "#D9D9D9",
             white: "#FFFFFF",
+            surface: "#101318",
 
 
             success: "#00BA88",
-            error: "#FA3C6A",
+            error: "#f99dae",
 
-            base: "#fafafa",
+            base: "#090b0f",
 
             transparent: "#00000000",
         },
         fontFamily: {
             sans: [
-                "Mulish",
-                "Inter",
-                "Roboto",
-                '"Noto Sans"',
-                '"Open Sans"',
-                '"Helvetica Neue"',
-                '"Segoe UI"',
-                "BlinkMacSystemFont",
+                '"DM Sans"',
                 "-apple-system",
-                "Cantarell",
-                "Arial",
+                "BlinkMacSystemFont",
+                '"Segoe UI"',
                 "sans-serif",
             ],
-        },
-        fontSize: {
-            small: [
-                "1rem",
-                {
-                    lineHeight: "1.5rem",
-                },
-            ],
-            medium: [
-                "1.25rem",
-                {
-                    lineHeight: "1.875rem",
-                },
-            ],
-            large: [
-                "1.5625rem",
-                {
-                    lineHeight: "2.34375rem",
-                },
-            ],
-            "display-medium": [
-                "2.375rem",
-                {
-                    lineHeight: "2.375rem",
-                },
-            ],
-            "display-large": [
-                "3rem",
-                {
-                    lineHeight: "3rem",
-                },
-            ],
+            mono: ['"IBM Plex Mono"', 'ui-monospace', 'monospace'],
         },
         extend: {
-            "width": {
-                "page": "73.75rem",
-            }
+            width: {
+                page: "73.75rem",
+            },
+            fontSize: {
+                small: ["1rem", { lineHeight: "1.5rem" }],
+                medium: ["1.25rem", { lineHeight: "1.875rem" }],
+                large: ["1.5625rem", { lineHeight: "2.34375rem" }],
+                "display-medium": ["2.375rem", { lineHeight: "2.375rem" }],
+                "display-large": ["3rem", { lineHeight: "3rem" }],
+            },
         },
     },
     plugins: [

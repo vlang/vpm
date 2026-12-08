@@ -1,215 +1,437 @@
-/**
-* This injects Tailwind's base styles and any base styles registered by
-* plugins.
-*/
 @tailwind base;
-
-/**
-* This injects Tailwind's component classes and any component classes
-* registered by plugins.
-*/
 @tailwind components;
-
-/**
-* This injects Tailwind's utility classes and any utility classes registered
-* by plugins.
-*/
 @tailwind utilities;
-
-/**
-* Use this directive to control where Tailwind injects the hover, focus,
-* responsive, dark mode, and other variants of each class.
-*
-* If omitted, Tailwind will append these classes to the very end of
-* your stylesheet by default.
-*/
-@tailwind variants;
 
 @layer base {
   :root {
-    @apply font-sans font-semibold text-small text-general bg-base;
-    scroll-behavior: smooth;
+    color-scheme: dark;
+    @apply bg-base font-sans text-general;
+    -webkit-font-smoothing: antialiased;
   }
 
-  *:focus {
-    @apply outline-offset-2;
+  :focus-visible {
+    @apply outline outline-2 outline-offset-4 outline-primary;
   }
 
-  *:focus-within {
-    @apply outline-offset-2 outline-primary;
+  ::selection {
+    background: #335377;
+    color: #fff;
   }
 
-  h1 {
-    font-size: 32px;
-    @apply font-bold text-general md:text-display-medium leading-tight;
-  }
-
-  h2 {
-    @apply font-bold text-large md:text-large text-general;
-  }
-
+  h1,
+  h2,
   h3 {
-    @apply font-bold text-medium text-general;
+    font-weight: 600;
+    letter-spacing: -0.035em;
+    line-height: 1.2;
   }
 
-  hr {
-    @apply text-off-white;
-  }
+  h1 { font-size: clamp(2rem, 4vw, 2.75rem); }
+  h2 { font-size: 1.375rem; }
+  h3 { font-size: 1.125rem; }
 
-  /* Use with class 'primary' to get the same look as buttons */
-  .select {
-    text-align-last: center;
-    /* Arrow icon */
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke-width='1.5' stroke='white' class='w-6 h-6'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' d='M8.25 15L12 18.75 15.75 15m-7.5-6L12 5.25 15.75 9' /%3E%3C/svg%3E%0A");
-    background-position: right center;
-    background-size: 40px;
-    text-align-last: center;
-    @apply appearance-none relative w-full button focus:ring-0 focus:outline-none text-center bg-no-repeat;
-    padding-right: calc(2rem + 15px);
+  code,
+  pre {
+    @apply font-mono;
   }
-
-  select::-ms-expand {
-    display: none;
-  }
-
-  .select option {
-    color: black;
-    font-weight: 400;
-    @apply bg-white text-center;
-  }
-
-  .prose > ul {
-    @apply pl-0 mb-4;
-  }
-
-  .prose > ul > li:not(task-list-item) {
-    @apply indent-3 list-inside;
-  }
-
-  .prose > ul > li > input.task-list-item-checkbox {
-    @apply mr-3;
-  }
-
-  .prose img {
-    display: initial;
-  }
-
-  .prose code:before,
-  .prose code:after {
-    content: none;
-  }
-
-  .prose code:not(pre code) {
-    @apply bg-off-white;
-    padding: 0.2em 0.4em;
-    margin: 0;
-    font-size: 85%;
-    white-space: break-spaces;
-    border-radius: 6px;
-  }
-
-  .prose pre:has(code) {
-    background-color: #f5f2f0;
-    color: #000;
-  }
-
-  /* .prose > ul > li:not(task-list-item)::marker {
-    @apply pl-8;
-  } */
 }
 
 @layer components {
-  .button {
-    font-size: 16px;
-    @apply px-8 py-4 rounded-md font-bold flex justify-center gap-3;
+  .page-width {
+    width: min(72rem, calc(100% - 3rem));
+    margin-inline: auto;
   }
+
+  .skip-link {
+    @apply fixed z-20 rounded-md bg-primary px-4 py-2 text-night;
+    left: 1rem;
+    top: 1rem;
+    transform: translateY(-200%);
+  }
+
+  .skip-link:focus {
+    transform: none;
+  }
+
+  .site-header {
+    @apply border-b border-off-white;
+  }
+
+  .header-inner {
+    display: grid;
+    grid-template-columns: minmax(7rem, 1fr) minmax(12rem, 27rem) minmax(max-content, 1fr);
+    align-items: center;
+    gap: 1.5rem;
+    min-height: 4.5rem;
+    padding-block: 0.75rem;
+  }
+
+  .wordmark {
+    @apply inline-flex w-fit items-center gap-2 text-2xl font-bold;
+    letter-spacing: -0.045em;
+  }
+
+  .header-actions,
+  .header-nav,
+  .footer-inner nav {
+    @apply flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-sub;
+  }
+
+  .header-nav a:hover,
+  .footer-inner a:hover {
+    @apply text-primary;
+  }
+
+  .header-actions {
+    justify-self: end;
+  }
+
+  .registry-search {
+    @apply flex min-w-0 flex-row-reverse overflow-hidden rounded-lg border border-off-white bg-surface text-sub;
+  }
+
+  .registry-search:focus-within {
+    @apply border-primary;
+  }
+
+  .registry-search input {
+    @apply min-w-0 flex-1 bg-transparent py-2.5 pr-3 text-sm text-general outline-none;
+  }
+
+  .registry-search input::placeholder {
+    @apply text-sub;
+  }
+
+  .registry-search button {
+    @apply grid w-10 shrink-0 place-items-center hover:text-primary focus-visible:outline-offset-[-4px];
+    order: 1;
+  }
+
+  .site-main {
+    @apply flex flex-1 flex-col;
+    gap: 2.5rem;
+    padding-block: 2rem 4rem;
+  }
+
+  .button {
+    @apply inline-flex min-w-0 items-center justify-center gap-2 rounded-lg border border-transparent px-4 py-2.5 text-sm font-bold transition-colors;
+  }
+
   .button.primary {
-    /* Styling */
-    @apply text-white bg-primary hover:bg-primary-dark active:bg-primary-darker hover:no-underline;
-    /* Transition */
-    @apply duration-150 hover:ease-out;
+    @apply bg-primary text-night hover:bg-primary-dark active:bg-primary-darker;
+  }
+
+  .button.secondary {
+    @apply border-off-white bg-surface text-general hover:border-primary hover:text-primary;
+  }
+
+  .button.danger {
+    @apply border-error text-error;
+  }
+
+  .button.danger:hover {
+    @apply bg-error text-night;
+  }
+
+  .button.sign-in {
+    @apply whitespace-nowrap px-3 py-2;
+  }
+
+  .registry-hero {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    align-items: center;
+    gap: clamp(2rem, 5vw, 5rem);
+    padding: clamp(1.5rem, 5vw, 3.75rem);
+    border: 1px solid #293341;
+    border-radius: 1.125rem;
+    background: radial-gradient(ellipse at 82% 40%, #1b2d44 0%, transparent 62%), #10151d;
+  }
+
+  .registry-hero::before {
+    position: absolute;
+    z-index: -1;
+    inset: 0;
+    border-radius: inherit;
+    background: radial-gradient(circle, #8bb4ec35 1px, transparent 1px) 0 0 / 18px 18px;
+    mask-image: radial-gradient(ellipse 54% 95% at 96% 42%, #000, transparent 90%);
+    content: "";
+    pointer-events: none;
+  }
+
+  .registry-count {
+    @apply inline-flex items-center gap-2.5 font-mono text-xs text-primary;
+  }
+
+  .registry-count span {
+    @apply h-1.5 w-1.5 rounded-full bg-primary;
+    box-shadow: 0 0 0 4px #a9cefa1a;
+  }
+
+  .hero-content h1 {
+    margin-block: 1rem;
+    font-size: clamp(2.5rem, 5vw, 4.25rem);
+    font-weight: 600;
+    letter-spacing: -0.065em;
+    line-height: 1.02;
+  }
+
+  .hero-content h1 em {
+    @apply text-primary;
+    font-style: normal;
+  }
+
+  .hero-description {
+    @apply text-sub;
+    max-width: 26rem;
+    line-height: 1.6;
+  }
+
+  .hero-actions {
+    @apply mt-6 flex flex-wrap gap-2.5;
+  }
+
+  .hero-actions .secondary {
+    border-color: #364353;
+    background: #151d28;
+  }
+
+  .install-example {
+    overflow: hidden;
+    border: 1px solid #354457;
+    border-radius: 0.75rem;
+    background: #0d121a;
+    box-shadow: 0 18px 50px #05070b4d;
+  }
+
+  .install-header,
+  .install-package {
+    @apply flex items-center justify-between gap-3 px-4 text-sm;
+    min-height: 3rem;
+  }
+
+  .install-header {
+    background: #141d29;
+    color: #d4dfec;
+  }
+
+  .copy-button {
+    @apply inline-flex items-center gap-1.5 rounded border border-off-white bg-surface px-2 py-1 text-xs text-sub hover:text-general;
+  }
+
+  .copy-button[hidden] {
+    display: none;
+  }
+
+  .install-command {
+    @apply flex items-baseline gap-3 px-4 py-5 font-mono text-primary;
+    font-size: clamp(0.875rem, 2vw, 1.125rem);
+  }
+
+  .install-command span {
+    @apply text-sub;
+  }
+
+  .install-command strong {
+    color: #acd7b4;
+    font-weight: 500;
+  }
+
+  .install-package {
+    @apply text-sub hover:text-primary;
+    border-top: 1px solid #273243;
+  }
+
+  .category-list {
+    @apply flex flex-wrap gap-2;
+  }
+
+  .category {
+    @apply inline-flex items-center gap-2 rounded-md border border-off-white bg-surface px-3 py-2 text-sm text-dark-grey transition-colors;
+  }
+
+  .category:hover {
+    @apply border-primary text-primary;
+  }
+
+  .category-count {
+    @apply font-mono text-xs text-sub;
+  }
+
+  .package-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.5rem;
+  }
+
+  .list-heading {
+    @apply mb-3 flex items-center gap-2.5;
+  }
+
+  .list-heading svg {
+    @apply text-primary;
   }
 
   .panel,
   .package-card {
-    transition: box-shadow 0.25s ease;
-    @apply p-4 rounded-xl bg-white border border-off-white;
-  }
-  .panel:not(.inactive):hover,
-  .package-card:not(.inactive):hover {
-    box-shadow: 0 0 0 3px #f0f0f0, 0px 3px 12px rgba(17, 17, 17, 0.08);
+    @apply min-w-0 rounded-xl border border-off-white bg-surface p-4;
   }
 
-  .category {
-    @apply px-4 py-2 rounded-lg whitespace-nowrap font-bold text-center text-dark-grey bg-off-white;
-  }
-
-  .category sup {
-    @apply -ml-1 leading-[0] text-[0.625rem] font-bold;
-  }
-
-  .footer-link {
-    @apply text-sub hover:text-primary hover:no-underline;
-  }
-
-  .notification-toast {
-    @apply pl-8 pr-6 rounded-lg font-bold text-small;
-  }
-
-  .package-card {
-    @apply w-full flex flex-col items-center;
-  }
-  .package-card__title {
-    @apply mb-1 block font-bold text-medium text-primary overflow-hidden whitespace-nowrap overflow-ellipsis;
-  }
-  .package-card__description {
-    @apply line-clamp-1;
-  }
-
-  .package-card__attribute:not(
-      *[data-package-stars] .package-card__attribute.package-card__stars,
-      *[data-package-downloads]
-        .package-card__attribute.package-card__downloads,
-      *[data-package-last-update]
-        .package-card__attribute.package-card__last-update,
-      *[data-package-show-all] .package-card__attribute
-    ) {
-    @apply lg:hidden;
+  .package-list {
+    padding: 0;
   }
 
   .package {
-    @apply px-1 py-4;
+    @apply flex items-center justify-between gap-x-5 gap-y-2 px-5 py-3.5;
   }
 
-  .package:first-child {
-    @apply pt-0;
+  .package + .package {
+    @apply border-t border-off-white;
   }
 
-  .package:last-child {
-    @apply pb-1;
+  .package-summary {
+    min-width: 0;
   }
 
-  .active-border {
-    transition: 0.3s ease-out;
-    bottom: -1px;
-    @apply block absolute border-b box-content;
+  .package-card__title {
+    @apply font-mono text-sm font-medium text-primary;
+    overflow-wrap: anywhere;
   }
 
-  .content-section {
-    @apply flex-auto w-full transition-opacity duration-150 md:duration-300 md:top-[70px] row-start-2 col-start-1;
+  .package-card__title:hover {
+    @apply underline;
+    text-underline-offset: 4px;
   }
 
-  .content-section-btn {
-    @apply text-center font-bold text-large py-4 px-2;
+  .package-card__description {
+    @apply mt-1 truncate text-sm text-sub;
   }
 
-  .content-section-t:not([data-active]) {
-    @apply hidden lg:block;
+  .package-metrics {
+    @apply flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-sub;
+    font-variant-numeric: tabular-nums;
   }
-}
 
-@layer utilities {
-  .clip-zero {
-    clip-path: inset(0 0 0 0);
+  .package-card__attribute {
+    @apply inline-flex items-center gap-1.5 whitespace-nowrap;
+  }
+
+  .package-card__attribute:not(
+    [data-package-stars] .package-card__stars,
+    [data-package-downloads] .package-card__downloads,
+    [data-package-last-update] .package-card__last-update,
+    [data-package-show-all] .package-card__attribute
+  ) {
+    display: none;
+  }
+
+  .package-readme {
+    overflow-wrap: anywhere;
+  }
+
+  .package-toolbar {
+    @apply flex flex-wrap items-center gap-2;
+  }
+
+  .package-install {
+    @apply flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 rounded-lg border border-off-white bg-base px-3 py-2 text-sm text-primary;
+    min-height: 2.75rem;
+  }
+
+  .package-install code {
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+
+  .package-readme img {
+    display: initial;
+  }
+
+  .package-readme :is(h1, h2) {
+    @apply border-b border-off-white pb-2;
+  }
+
+  .package-readme ul:has(> .task-list-item) {
+    list-style-type: none;
+  }
+
+  .package-readme .task-list-item-checkbox {
+    @apply mr-1.5;
+  }
+
+  .package-readme :is(code, kbd)::before,
+  .package-readme :is(code, kbd)::after {
+    content: none;
+  }
+
+  .package-readme :not(pre) > code {
+    @apply rounded bg-off-white px-1 text-primary;
+  }
+
+  .site-footer {
+    @apply border-t border-off-white text-sm text-sub;
+  }
+
+  .footer-inner {
+    @apply flex flex-wrap items-center justify-between gap-3 py-6;
+  }
+
+  @media (max-width: 64rem) {
+    .package-columns .package {
+      @apply flex-col items-start;
+    }
+
+    .package-columns .package-summary {
+      max-width: 100%;
+    }
+  }
+
+  @media (max-width: 48rem) {
+    .page-width {
+      width: calc(100% - 2rem);
+    }
+
+    .header-inner {
+      grid-template-columns: 1fr auto;
+      column-gap: 1rem;
+      row-gap: 0.75rem;
+    }
+
+    .registry-search {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+
+    .header-nav {
+      display: none;
+    }
+
+    .site-main {
+      gap: 1.75rem;
+      padding-block: 1rem 3rem;
+    }
+
+    .registry-hero,
+    .package-columns {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .registry-hero {
+      gap: 1.5rem;
+    }
+
+    .hero-break {
+      display: none;
+    }
+
+    .package {
+      @apply flex-col items-start px-4;
+    }
+
+    .package-summary {
+      max-width: 100%;
+    }
   }
 }

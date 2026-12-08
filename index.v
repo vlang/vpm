@@ -4,6 +4,7 @@ import veb
 import time
 
 pub fn (mut app App) index(mut ctx Context) veb.Result {
+	ctx.title = 'V Package Manager'
 	// Cachable index page
 	if app.last_update < time.now().add(-time.minute) {
 		p := app.packages()

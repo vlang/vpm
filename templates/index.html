@@ -1,115 +1,81 @@
 @include 'partial/header.html'
 
-<section class="flex gap-4 flex-col items-start mx-auto">
-    <h1>
-        Package Manager for the <span class="text-primary">V</span> Language
-    </h1>
-
-    <p class="text-medium md:text-large text-sub">
-        Discover new packages from open-source collaborators. Become a contributor and enhance our community with your
-        work. It's all about exploring, learning, and growing together.
-    </p>
-
-    <div class="mt-6 w-full flex flex-col justify-start items-center sm:flex-row gap-4 sm:gap-8">
-        <div class="flex flex-col justify-start items-center min-[530px]:flex-row gap-4">
+<section class="registry-hero" aria-labelledby="registry-title">
+    <div class="hero-content">
+        <p class="registry-count"><span aria-hidden="true"></span>@app.nr_pkgs() in the registry</p>
+        <h1 id="registry-title">The package<br class="hero-break"> manager for <em>V.</em></h1>
+        <p class="hero-description">Find, install, and share open-source packages for the V programming language.</p>
+        <div class="hero-actions">
             <a class="button primary" href="/search">
-                <svg height="24" width="24" xmlns="http://www.w3.org/2000/svg">
-                    <use href="#browse_icon"></use>
-                </svg>
+                <svg aria-hidden="true" width="18" height="18"><use href="#browse_icon"></use></svg>
                 Browse packages
             </a>
-            <a class="button primary" href="/new">
-                <svg height="24" width="24" xmlns="http://www.w3.org/2000/svg">
-                    <use href="#plus_icon"></use>
-                </svg>
+            <a class="button secondary" href="/new">
+                <svg aria-hidden="true" width="18" height="18"><use href="#plus_icon"></use></svg>
                 Submit a package
             </a>
         </div>
-        <span>@app.nr_pkgs()</span>
+    </div>
+
+    <div class="install-example">
+        <div class="install-header">
+            <span>Install a package</span>
+            <button class="copy-button" type="button" data-copy="example-command" hidden>
+                <svg aria-hidden="true" width="16" height="16"><use href="#copy_icon"></use></svg>
+                <span data-copy-label aria-live="polite">Copy</span>
+            </button>
+        </div>
+        <div class="install-command">
+            <span aria-hidden="true">$</span>
+            <code id="example-command">v install <strong>vsl</strong></code>
+        </div>
+        <a class="install-package" href="/packages/vsl">
+            V Scientific Library
+            <svg aria-hidden="true" width="16" height="16"><use href="#chevron_right_icon"></use></svg>
+        </a>
     </div>
 </section>
 
-<section>
-    <h2 class="mb-4">Popular categories</h2>
-    <div class="panel">
-        <div class=" flex flex-wrap gap-2 lg:h-10 lg:overflow-hidden lg:justify-between">
-            @for category in app.categories
-            <a class="category flex-1" href="/search?category=@category.slug">
-                @category.slug
+<section aria-labelledby="category-title">
+    <h2 class="mb-3" id="category-title">Browse by category</h2>
+    <ul class="category-list">
+        @for category in app.categories
+        <li>
+            <a class="category" href="/search?category=@category.slug">
+                @category.name
                 @if category.packages > 0
-                <sup>@category.packages</sup>
+                <span class="category-count">@category.packages</span>
                 @end
             </a>
-            @end
-        </div>
-    </div>
+        </li>
+        @end
+    </ul>
 </section>
 
-<div id="content-container">
-    <div class="hidden lg:flex lg:gap-x-5">
-        <h2 class="flex-1 mb-4" onclick="setActive(0)">New packages</h2>
-        <h2 class="flex-1 mb-4" onclick="setActive(1)">Most downloaded</h2>
-    </div>
-    <!-- Select on mobile -->
-    <h2 class="lg:hidden mb-4 flex items-center">
-        <select class="w-full flex-none pr-7 primary appearance-none bg-transparent" id="mobile-content-selector"
-            name="content-selector" onchange="onSelectChange()">
-            <option selected value="0">New packages</option>
-            <option value="1">Most downloaded</option>
-        </select>
-        <svg class="flex-none -ml-6 pointer-events-none" height="24" width="24" xmlns="http://www.w3.org/2000/svg">
-            <use href="#arrow_up_down"></use>
-        </svg>
-    </h2>
-    <div class="lg:flex lg:gap-x-5">
-        <section class="flex-1 min-w-0 panel content-section-t" data-active id="content-0">
-            <div class="flex flex-col" data-package-last-update>
-                @for i, pkg in app.new_packages
-                @include './components/package.html'
-                @if less_than(i, app.new_packages.len - 1)
-                <hr />
-                @end
-                @end
-            </div>
-        </section>
-        <section class="flex-1 min-w-0 panel content-section-t" id="content-1">
-            <div class="flex flex-col" data-package-downloads data-package-stars>
-                @for i, pkg in app.most_downloaded_packages
-                @include './components/package.html'
-                @if less_than(i, app.new_packages.len - 1)
-                <hr />
-                @end
-                @end
-            </div>
-        </section>
-    </div>
+<div class="package-columns">
+    <section aria-labelledby="new-packages-title">
+        <h2 class="list-heading" id="new-packages-title">
+            <svg aria-hidden="true" width="19" height="19"><use href="#clock_icon"></use></svg>
+            New packages
+        </h2>
+        <ul class="panel package-list" data-package-last-update>
+            @for pkg in app.new_packages
+            @include './components/package.html'
+            @end
+        </ul>
+    </section>
+    <section aria-labelledby="popular-packages-title">
+        <h2 class="list-heading" id="popular-packages-title">
+            <svg aria-hidden="true" width="19" height="19"><use href="#download_icon"></use></svg>
+            Most downloaded
+        </h2>
+        <ul class="panel package-list" data-package-downloads data-package-stars>
+            @for pkg in app.most_downloaded_packages
+            @include './components/package.html'
+            @end
+        </ul>
+    </section>
 </div>
 
-<script>
-    const container = document.querySelector('#content-container');
-    const mobileSelect = document.querySelector('#mobile-content-selector');
-
-    let activeContentIndex = 0;
-
-    // change content in "new packages, most downloaded" sections
-    function setActive(index, resizing) {
-        if (index != activeContentIndex || resizing) {
-            const prev = document.querySelector('#content-' + activeContentIndex);
-            prev.removeAttribute('data-active', '');
-
-            const current = document.querySelector('#content-' + index);
-            current.setAttribute('data-active', '');
-
-            activeContentIndex = index;
-        }
-    }
-
-    setActive(0)
-
-    function onSelectChange() {
-        const index = mobileSelect.selectedIndex;
-        setActive(Number(index));
-    }
-</script>
-
+<script src="/js/copy-command.js" defer></script>
 @include 'partial/footer.html'

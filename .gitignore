@@ -31,3 +31,4 @@ static/css/*.css
 # Local prod backups
 bkup/
 backups/
+bkups/
