@@ -9,6 +9,7 @@ pub interface CategoriesRepo {
 	get_all() ![]Category
 	get_category_packages(category_id int) ![]Package
 	get_package_categories(package_id int) ![]Category
+	set_package_categories(package_id int, category_ids []int) !
 	update_category_stats(category_id int) !
 }
 
@@ -37,4 +38,24 @@ pub fn (u UseCase) get_package_categories(package_id int) ?[]Category {
 pub fn (u UseCase) add_category_to_package(category_id int, package_id int) ! {
 	u.categories.add_category_to_package(category_id, package_id)!
 	u.categories.update_category_stats(category_id)!
+}
+
+// set_package_categories replaces a package's categories using their slugs.
+// Unknown slugs are ignored, duplicates are collapsed, and the package count of
+// every category is refreshed afterwards.
+pub fn (u UseCase) set_package_categories(package_id int, category_slugs []string) ! {
+	categories := u.categories.get_all()!
+	mut category_ids := []int{}
+	for slug in category_slugs {
+		for category in categories {
+			if category.slug == slug && category.id !in category_ids {
+				category_ids << category.id
+			}
+		}
+	}
+
+	u.categories.set_package_categories(package_id, category_ids)!
+	for category in categories {
+		u.categories.update_category_stats(category.id)!
+	}
 }

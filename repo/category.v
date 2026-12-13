@@ -150,10 +150,31 @@ pub fn (r CategoryRepo) add_category_to_package(category_id int, package_id int)
 	}!
 }
 
+// set_package_categories replaces all category relations of a package.
+pub fn (r CategoryRepo) set_package_categories(package_id int, category_ids []int) ! {
+	sql r.db {
+		delete from CategoryPackage where package_id == package_id
+	}!
+
+	for category_id in category_ids {
+		c2p := CategoryPackage{
+			category_id: category_id
+			package_id:  package_id
+		}
+		sql r.db {
+			insert c2p into CategoryPackage
+		}!
+	}
+}
+
 pub fn (r CategoryRepo) get(slug string) !Category {
 	categories := sql r.db {
 		select from Category where slug == slug
 	}!
+
+	if categories.len == 0 {
+		return error('category "${slug}" not found')
+	}
 
 	return categories[0]
 }

@@ -28,6 +28,18 @@
 			title='Only GitHub repositories are allowed for now'>
 		<textarea class="p-2 rounded-lg border border-off-white" name='description' rows="10"
 			placeholder='Module description' required maxlength=800></textarea>
+		<fieldset class="flex flex-col gap-2">
+			<legend class="font-bold">Categories</legend>
+			<p class="text-small text-sub">Pick the topics your package belongs to.</p>
+			<div class="flex flex-wrap gap-3">
+				@for category in categories
+				<label class="flex items-center gap-2 text-small">
+					<input type="checkbox" name="category_@category.slug" value="1">
+					@category.name
+				</label>
+				@end
+			</div>
+		</fieldset>
 		<input class="button primary cursor-pointer" type='submit' value='Submit'>
 	</form>
 	@end

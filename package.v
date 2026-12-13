@@ -5,7 +5,7 @@ import lib.log
 import lib.storage
 import lib.html
 import markdown
-import entity { Package }
+import entity { Category, Package }
 import time
 import usecase.package as package_readme
 
@@ -14,12 +14,13 @@ const readme_cache_lifetime_seconds = 24 * 60 * 60
 @['/new']
 fn (app &App) new(mut ctx Context) veb.Result {
 	ctx.title = 'Creating package | vpm'
+	categories := app.packages().get_categories() or { [] }
 	return $veb.html()
 }
 
 @['/create_package'; post]
 pub fn (app &App) create_package(mut ctx Context, name string, url string, description string) veb.Result {
-	app.packages().create(name, url, description, ctx.cur_user) or {
+	pkg := app.packages().create(name, url, description, ctx.cur_user) or {
 		log.error()
 			.add('error', err.str())
 			.add('url', url)
@@ -34,7 +35,27 @@ pub fn (app &App) create_package(mut ctx Context, name string, url string, descr
 		return app.new(mut ctx)
 	}
 
+	categories := app.packages().get_categories() or { [] }
+	app.packages().set_package_categories(pkg.id, selected_category_slugs(ctx, categories)) or {
+		log.error()
+			.add('error', err.str())
+			.add('package_id', pkg.id)
+			.msg('error assigning package categories')
+	}
+
 	return ctx.redirect('/')
+}
+
+// selected_category_slugs reads the category checkboxes submitted with a
+// package form. Every checkbox is named `category_<slug>`.
+fn selected_category_slugs(ctx &Context, categories []Category) []string {
+	mut slugs := []string{}
+	for category in categories {
+		if ctx.form['category_${category.slug}'] == '1' {
+			slugs << category.slug
+		}
+	}
+	return slugs
 }
 
 @['/users/:name']
@@ -117,6 +138,8 @@ pub fn (mut app App) edit(mut ctx Context, name string) veb.Result {
 	}
 
 	pkg_name := pkg.name.split('.')[1] or { pkg.name }
+	categories := app.packages().get_categories() or { [] }
+	pkg_category_slugs := (app.packages().get_package_categories(pkg.id) or { [] }).map(it.slug)
 
 	return $veb.html()
 }
@@ -145,6 +168,11 @@ pub fn (mut app App) perform_edit(mut ctx Context, name string) veb.Result {
 		return ctx.text('package cant be udpated')
 		// app.error(err.msg())
 		// return app.edit(name)
+	}
+
+	categories := app.packages().get_categories() or { [] }
+	app.packages().set_package_categories(pkg.id, selected_category_slugs(ctx, categories)) or {
+		return ctx.text('package categories cant be updated: ${err.msg()}')
 	}
 
 	return ctx.redirect('/')

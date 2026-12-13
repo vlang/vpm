@@ -320,6 +320,8 @@ fn (r FakeCategoriesRepoForDelete) get_package_categories(package_id int) ![]Cat
 	return []Category{}
 }
 
+fn (r FakeCategoriesRepoForDelete) set_package_categories(package_id int, category_ids []int) ! {}
+
 fn (r FakeCategoriesRepoForDelete) update_category_stats(category_id int) ! {}
 
 struct FakeOrganizationsRepoForDelete {}
@@ -338,7 +340,7 @@ fn (r FakeUsersRepoForDelete) get_by_id(id int) ?User {
 
 struct FakePackagesRepoForDelete {
 	pkg                 Package
-	delete_calls        &int
+	delete_calls        &int = unsafe { nil }
 	last_delete_user_id &int = unsafe { nil }
 	existing_names      []string
 	renamed_to          &string = unsafe { nil }
@@ -724,4 +726,100 @@ fn test_edited_package_name_keeps_top_level_bare() {
 	assert edited_package_name(pkg, 'ui', 'vlang', true) == 'ui'
 	assert edited_package_name(pkg, 'gui', 'vlang', true) == 'gui'
 	assert edited_package_name(pkg, 'json', 'someone', false) == 'ui'
+}
+
+// Records category assignment calls so the use case logic can be observed.
+struct CategoryAssignmentLog {
+mut:
+	package_id int
+	ids        []int
+	stats      []int
+}
+
+struct FakeCategoriesRepoForSet {
+	all []Category
+	log &CategoryAssignmentLog = unsafe { nil }
+}
+
+fn (r FakeCategoriesRepoForSet) add_category_to_package(category_id int, package_id int) ! {}
+
+fn (r FakeCategoriesRepoForSet) get(slug string) !Category {
+	for category in r.all {
+		if category.slug == slug {
+			return category
+		}
+	}
+	return error('not found')
+}
+
+fn (r FakeCategoriesRepoForSet) get_all() ![]Category {
+	return r.all
+}
+
+fn (r FakeCategoriesRepoForSet) get_category_packages(category_id int) ![]Package {
+	return []Package{}
+}
+
+fn (r FakeCategoriesRepoForSet) get_package_categories(package_id int) ![]Category {
+	return []Category{}
+}
+
+fn (r FakeCategoriesRepoForSet) set_package_categories(package_id int, category_ids []int) ! {
+	unsafe {
+		log := r.log
+		log.package_id = package_id
+		log.ids = category_ids
+	}
+}
+
+fn (r FakeCategoriesRepoForSet) update_category_stats(category_id int) ! {
+	unsafe {
+		log := r.log
+		log.stats << category_id
+	}
+}
+
+fn categories_use_case(categories FakeCategoriesRepoForSet) UseCase {
+	return UseCase{
+		categories:    categories
+		packages:      FakePackagesRepoForDelete{}
+		users:         FakeUsersRepoForDelete{}
+		organizations: FakeOrganizationsRepoForDelete{}
+	}
+}
+
+// Slugs are resolved to category IDs, unknown slugs are ignored, duplicates are
+// collapsed, and every category count is refreshed afterwards.
+fn test_set_package_categories_resolves_slugs() {
+	mut log := CategoryAssignmentLog{}
+	u := categories_use_case(FakeCategoriesRepoForSet{
+		all: [Category{ id: 1, slug: 'web' }, Category{ id: 2, slug: 'cli' }]
+		log: &log
+	})
+
+	u.set_package_categories(42, ['web', 'missing', 'cli', 'web']) or {
+		assert false, 'assigning known categories must succeed: ${err}'
+		return
+	}
+	assert log.package_id == 42
+	assert log.ids == [1, 2]
+	assert log.stats == [1, 2]
+}
+
+fn test_set_package_categories_can_clear() {
+	mut log := CategoryAssignmentLog{
+		ids: [1, 2]
+	}
+	u := categories_use_case(FakeCategoriesRepoForSet{
+		all: [Category{ id: 1, slug: 'web' }, Category{ id: 2, slug: 'cli' }]
+		log: &log
+	})
+
+	u.set_package_categories(7, []) or {
+		assert false, 'clearing categories must succeed: ${err}'
+		return
+	}
+	assert log.package_id == 7
+	assert log.ids.len == 0
+	assert log.stats == [1, 2]
 }
