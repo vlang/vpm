@@ -181,12 +181,12 @@ fn require_repo_write_access(url string, username string, pkg_prefix string, git
 	}
 }
 
-pub fn (u UseCase) create(name string, vcsUrl string, description string, user User) ! {
+pub fn (u UseCase) create(name string, vcsUrl string, description string, user User) !Package {
 	user_orgs := u.organizations.get_user_org_names(user.id)
 	return u.create_with_orgs(name, vcsUrl, description, user, user_orgs)
 }
 
-pub fn (u UseCase) create_with_orgs(name string, vcsUrl string, description string, user User, user_orgs []string) ! {
+pub fn (u UseCase) create_with_orgs(name string, vcsUrl string, description string, user User, user_orgs []string) !Package {
 	name_lower := name.to_lower()
 	log.info().add('name', name).msg('create package')
 	if user.username == '' || !is_valid_mod_name(name_lower) {
@@ -219,15 +219,16 @@ pub fn (u UseCase) create_with_orgs(name string, vcsUrl string, description stri
 		return err
 	}
 
+	pkg_name := pkg_prefix + '.' + name.limit(max_name_len)
 	u.packages.create_package(Package{
-		name:        pkg_prefix + '.' + name.limit(max_name_len)
+		name:        pkg_name
 		url:         url
 		description: description
 		vcs:         vcs_name.limit(3)
 		user_id:     user.id
 	}) or { return err }
 
-	return
+	return u.packages.get(pkg_name)
 }
 
 pub fn (u UseCase) get(name string) !Package {

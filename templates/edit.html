@@ -23,6 +23,22 @@
             title='Only GitHub repositories are allowed for now' value="@pkg.url">
         <textarea class="p-2 rounded-lg border border-off-white" name='description' rows="10"
             placeholder='Module description' required maxlength=800>@pkg.description</textarea>
+        <fieldset class="flex flex-col gap-2">
+            <legend class="font-bold">Categories</legend>
+            <p class="text-small text-sub">Pick the topics your package belongs to.</p>
+            <div class="flex flex-wrap gap-3">
+                @for category in categories
+                <label class="flex items-center gap-2 text-small">
+                    @if category.slug in pkg_category_slugs
+                    <input type="checkbox" name="category_@category.slug" value="1" checked>
+                    @else
+                    <input type="checkbox" name="category_@category.slug" value="1">
+                    @end
+                    @category.name
+                </label>
+                @end
+            </div>
+        </fieldset>
         <input class="button primary cursor-pointer" type='submit' value='Save'>
     </form>
     @end
