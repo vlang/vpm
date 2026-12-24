@@ -22,7 +22,7 @@
 	</p>
 	<form class="w-full flex flex-col gap-4 mt-4" action='/create_package' method='POST'>
 		<input class="p-2 rounded-lg border border-off-white" type='text' placeholder='Package name' required
-			maxlength=10 pattern="[A-Za-z0-9]+" title="Only letters and numbers are allowed" name='name'>
+			maxlength=@max_name_len pattern="[A-Za-z0-9]+" title="Only letters and numbers are allowed" name='name'>
 		<input class="p-2 rounded-lg border border-off-white" type='url' placeholder='GitHub URL' required
 			maxlength=@max_package_url_len name='url' pattern='(https://github.com/)(.*?)'
 			title='Only GitHub repositories are allowed for now'>

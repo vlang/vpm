@@ -7,7 +7,9 @@ import lib.storage.local
 import os
 import repo
 import time
+import usecase.package
 
+const max_name_len = package.max_name_len
 const max_package_url_len = 75
 const config_file = './config.toml'
 
