@@ -42,7 +42,7 @@ fn main() {
 	app.mount_static_folder_at(os.resource_abs_path('./static'), '/')!
 
 	// Register Middleware (replaces before_request)
-	app.use(handler: app.auth_middleware)
+	app.use(handler: app.auth_api_token_middleware)
 
 	// Run veb
 	veb.run[App, Context](mut app, conf.http.port)

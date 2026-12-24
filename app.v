@@ -14,8 +14,10 @@ pub struct Context {
 	veb.Context
 pub mut:
 	// Request-specific data moved here
-	cur_user User
-	title    string
+	cur_user           User
+	title              string
+	api_token_hash     string
+	bearer_auth_failed bool
 }
 
 @[heap]

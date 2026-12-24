@@ -39,6 +39,25 @@ install it.
 
 In order to use GitHub authentication, add GitHub client id and secret as well.
 
+## CLI authentication API
+
+The V CLI authenticates with opaque site tokens sent as
+`Authorization: Bearer <token>`. Only SHA-256 hashes are stored in Postgres.
+
+- `POST /api/auth/device/code`: start device flow; returns `device_code`,
+  `user_code`, `verification_uri`, `expires_in`, `interval`.
+- `GET /api/auth/device/token?device_code=...`: poll until approved; returns
+  `access_token` once, else `authorization_pending`, `slow_down`,
+  `expired_token` or `access_denied`.
+- `GET /device`, `POST /device/authorize`: browser approval of a `user_code`.
+- `GET /api/auth/cli/authorize`, `GET /api/auth/cli/callback`,
+  `POST /api/auth/cli/token`: loopback PKCE GitHub authorization.
+- `POST /api/auth/github-token`: exchange a GitHub token for a site token.
+- `GET /api/me`, `DELETE /api/tokens/current`,
+  `GET /api/repos/:owner/:repo/access`: identity, revocation, repo access.
+- `POST /api/packages`, `PUT /api/packages/:name`: publish or update packages
+  with cookie or Bearer auth; returns JSON `{"package": ...}`.
+
 ## Tailwind Setup
 Download and install Tailwinds [Standalone CLI][tailwindCli] in your local clone.
 

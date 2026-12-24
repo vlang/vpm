@@ -113,6 +113,51 @@ fn extract_github_oauth_code(raw_url string) !string {
 	return code
 }
 
+// upsert_github_user verifies a GitHub token, creates or loads the matching VPM
+// user, stores the GitHub token for live repository permission checks, and
+// refreshes cached organization memberships.
+fn (app &App) upsert_github_user(token string) !User {
+	if token == '' {
+		return error('empty GitHub token')
+	}
+	user_js := http.fetch(
+		url:    'https://api.github.com/user'
+		method: .get
+		header: http.new_header(key: .authorization, value: 'token ${token}')
+	)!
+	if user_js.status_code != 200 {
+		return error('GitHub returned status ${user_js.status_code} while fetching user')
+	}
+	gh_user := json2.decode[GitHubUser](user_js.body)!
+	login := gh_user.login.replace(' ', '')
+	if login.len < 2 {
+		return error('GitHub login is missing')
+	}
+	user := User{
+		username:  login
+		random_id: random_string(20)
+	}
+	sql app.db {
+		insert user into User
+	} or {
+		// can already exist, do nothing
+	}
+	// Fetch the newly created or existing user through UsersRepo so the lookup
+	// uses the ORM's lowercase `user` table name.
+	existing_user := app.users().get_by_name(login) or {
+		return error('user could not be found after GitHub login: ${login}')
+	}
+	user_id := existing_user.id
+	repo.users(app.db).update_github_token(user_id, token)!
+	// Refresh cached organization memberships without clearing them on a transient GitHub failure.
+	// Package operations still require a live repository permission check.
+	mut orgs_repo := repo.organizations(app.db)
+	if org_names := fetch_all_user_org_names(token) {
+		orgs_repo.save_user_organizations(user_id, org_names)!
+	}
+	return app.users().get_by_id(user_id) or { existing_user }
+}
+
 fn (app &App) oauth_cb(mut ctx Context) veb.Result {
 	code := extract_github_oauth_code(ctx.req.url) or {
 		println('failed to get GitHub OAuth code: ${err}')
@@ -128,68 +173,29 @@ fn (app &App) oauth_cb(mut ctx Context) veb.Result {
 		println('failed to get GitHub access token: ${err}')
 		return ctx.redirect('/')
 	}
-	user_js := http.fetch(
-		url:    'https://api.github.com/user'
-		method: .get
-		header: http.new_header(key: .authorization, value: 'token ${token}')
-	) or { panic(err) }
-	if user_js.status_code != 200 {
-		println('GitHub returned status ${user_js.status_code} while fetching user')
+	user := app.upsert_github_user(token) or {
+		println('failed to complete GitHub login: ${err}')
 		return ctx.redirect('/')
-	}
-	gh_user := json2.decode[GitHubUser](user_js.body) or {
-		println('cant decode')
-		return ctx.redirect('/')
-	}
-	login := gh_user.login.replace(' ', '')
-	if login.len < 2 {
-		return ctx.redirect('/new')
-	}
-	println('login =${login}')
-	mut random_id := random_string(20)
-	user := User{
-		username:  login
-		random_id: random_id
-	}
-	sql app.db {
-		insert user into User
-	} or {
-		// can already exist, do nothing
-	}
-	// Fetch the newly created or existing user through UsersRepo and set the
-	// authentication cookies. Using the repository keeps this lookup consistent with the ORM's
-	// lowercase `user` table name and avoids relying on a raw, incorrectly quoted `"User"` query.
-	existing_user := app.users().get_by_name(login) or {
-		panic('user was just inserted but could not be found by username: ${login}')
-	}
-	user_id := existing_user.id
-	random_id = existing_user.random_id
-	// Store the GitHub token for repository level permission checks during package creation and updates.
-	repo.users(app.db).update_github_token(user_id, token) or {
-		println('failed to save github token, aborting login: ${err}')
-		return ctx.redirect('/')
-	}
-	// Refresh cached organization memberships without clearing them on a transient GitHub failure.
-	// Package operations still require a live repository permission check.
-	mut orgs_repo := repo.organizations(app.db)
-	if org_names := fetch_all_user_org_names(token) {
-		orgs_repo.save_user_organizations(user_id, org_names) or {
-			println('failed to save orgs, aborting login: ${err}')
-			return ctx.redirect('/')
-		}
-	} else {
-		println('failed to fetch orgs, keeping existing memberships this login: ${err}')
 	}
 
 	ctx.set_cookie(
 		name:  'id'
-		value: user_id.str()
+		value: user.id.str()
 	)
 	ctx.set_cookie(
 		name:  'q'
-		value: random_id
+		value: user.random_id
 	)
-	println('redirecting to /new')
+	// Continue the terminal device authorization after the user logs in.
+	pending_code := device_user_code_from_callback(ctx)
+	if pending_code != '' {
+		ctx.set_cookie(
+			name:    'device_user_code'
+			value:   ''
+			max_age: -1
+		)
+		return ctx.redirect('/device?user_code=${urllib.query_escape(pending_code)}')
+	}
 	return ctx.redirect('/new')
 }
 
@@ -208,8 +214,7 @@ fn (app &App) auth_user(mut ctx Context) {
 }
 
 pub fn (app &App) auth_middleware(mut ctx Context) bool {
-	app.auth_user(mut ctx)
-	return true
+	return app.auth_api_token_middleware(mut ctx)
 }
 
 /*
@@ -240,6 +245,37 @@ fn (mut app App) auth() {
 
 fn (app &App) login_link() string {
 	return 'https://github.com/login/oauth/authorize?response_type=code&client_id=${app.config.gh.client_id}&scope=read:org'
+}
+
+// login_link_for_device carries the typed device user code through GitHub OAuth
+// so the approval page can be shown again after login.
+fn (app &App) login_link_for_device(user_code string) string {
+	if user_code == '' {
+		return app.login_link()
+	}
+	return '${app.login_link()}&state=${urllib.query_escape(user_code)}'
+}
+
+// device_user_code_from_callback reads the user code carried through the GitHub
+// OAuth state parameter or the cookie set on GET /device.
+fn device_user_code_from_callback(ctx &Context) string {
+	if question_mark_idx := ctx.req.url.index('?') {
+		if values := urllib.parse_query(ctx.req.url[question_mark_idx + 1..]) {
+			if state := values.get('state') {
+				code := normalize_user_code(state)
+				if code.len == 9 {
+					return code
+				}
+			}
+		}
+	}
+	if cookie := ctx.get_cookie('device_user_code') {
+		code := normalize_user_code(cookie)
+		if code.len == 9 {
+			return code
+		}
+	}
+	return ''
 }
 
 fn github_oauth_app_access_link(client_id string) string {

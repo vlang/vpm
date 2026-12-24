@@ -32,7 +32,7 @@ fn (u UsersRepo) get(id int, random_id string) ?User {
 	return users[0]
 }
 
-fn (u UsersRepo) get_by_id(id int) ?User {
+pub fn (u UsersRepo) get_by_id(id int) ?User {
 	users := sql u.db {
 		select from User where id == id
 	} or { return none }

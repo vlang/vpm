@@ -1,0 +1,36 @@
+@include 'partial/header.html'
+
+<div class="w-full md:p-0 md:w-[512px] md:mx-auto">
+	<h1>Authorize a command line device</h1>
+
+	@if !ctx.is_logged_in()
+	<p class="mt-4">Sign in with GitHub to approve the code shown in your terminal.</p>
+	@if user_code != ''
+	<p class="mt-4 text-small text-sub">Code: <code>@user_code</code></p>
+	@end
+	<a class="button primary mt-4" rel="external" href="@login_url">
+		Sign in with GitHub
+	</a>
+	@else if device_approved
+	<p class="mt-4 text-primary">Device authorized. You can return to your terminal.</p>
+	@else
+	<p class="mt-4 text-small text-sub">
+		Enter the code displayed in your terminal to grant it access to your VPM account.
+	</p>
+	@if device_error != ''
+	<p class="mt-4 text-error">@device_error</p>
+	@end
+	@if device_status == 'expired' || device_status == 'consumed'
+	<p class="mt-4 text-error">This code has expired or was already used.</p>
+	@end
+	<form class="w-full flex flex-col gap-4 mt-4" action='/device/authorize' method='POST'>
+		<input type='hidden' name='csrf_token' value='@csrf_token'>
+		<input class="p-2 rounded-lg border border-off-white" type='text' name='user_code'
+			placeholder='ABCD-EFGH' required maxlength=9 value='@user_code'
+			pattern='[A-Za-z0-9]{4}-[A-Za-z0-9]{4}'>
+		<input class="button primary cursor-pointer" type='submit' value='Authorize'>
+	</form>
+	@end
+</div>
+
+@include 'partial/footer.html'

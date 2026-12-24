@@ -143,24 +143,31 @@ fn resolve_package_prefix(url string, username string, user_orgs []string, is_ad
 	return resolve_owner_prefix(url, username, user_orgs)
 }
 
-fn user_has_repo_write_access(token string, owner string, repo_name string) bool {
+// github_repo_push_permission returns (push_access, github_status_code).
+// A zero status code means the request or response parsing failed locally.
+pub fn github_repo_push_permission(token string, owner string, repo_name string) (bool, int) {
 	if token == '' || owner == '' || repo_name == '' {
-		return false
+		return false, 401
 	}
 	resp := http.fetch(
-		url:    'https://api.github.com/repos/${owner}/${repo_name}'
+		url:    'https://api.github.com/repos/${urllib.path_escape(owner)}/${urllib.path_escape(repo_name)}'
 		method: .get
 		header: http.new_header(key: .authorization, value: 'token ${token}')
-	) or { return false }
+	) or { return false, 0 }
 	if resp.status_code != 200 {
-		return false
+		return false, resp.status_code
 	}
-	body := json2.decode[json2.Any](resp.body) or { return false }
-	permissions := body.as_map()['permissions'] or { return false }
+	body := json2.decode[json2.Any](resp.body) or { return false, 0 }
+	permissions := body.as_map()['permissions'] or { return false, 200 }
 	perms_map := permissions.as_map()
 	push := perms_map['push'] or { json2.Any(false) }
 	admin := perms_map['admin'] or { json2.Any(false) }
-	return push.bool() || admin.bool()
+	return push.bool() || admin.bool(), 200
+}
+
+fn user_has_repo_write_access(token string, owner string, repo_name string) bool {
+	push, status := github_repo_push_permission(token, owner, repo_name)
+	return status == 200 && push
 }
 
 // Require live repository write access for organization owned packages.
@@ -325,6 +332,12 @@ pub fn (u UseCase) update_package_stats(package_id int) ! {
 }
 
 pub fn (u UseCase) update_package_info(package_id int, name string, url string, description string, caller_is_admin bool) ! {
+	_ := u.update_package_info_named(package_id, name, url, description, caller_is_admin)!
+}
+
+// update_package_info_named performs the same checks as update_package_info
+// and returns the resulting stored package name.
+pub fn (u UseCase) update_package_info_named(package_id int, name string, url string, description string, caller_is_admin bool) !string {
 	name_lower := name.to_lower()
 	if !is_valid_mod_name(name_lower) {
 		return error('not valid mod name')
@@ -374,8 +387,22 @@ pub fn (u UseCase) update_package_info(package_id int, name string, url string, 
 			return err
 		}
 	}
-	u.packages.update_package_info(package_id, edited_package_name(pkg, name, pkg_prefix,
-		caller_is_admin), repo_url, description)!
+	new_stored_name := edited_package_name(pkg, name, pkg_prefix, caller_is_admin)
+	u.packages.update_package_info(package_id, new_stored_name, repo_url, description)!
+	return new_stored_name
+}
+
+// update_package_for_api applies an authorized package update from the JSON
+// API and returns the refreshed package, including any renamed value.
+pub fn (u UseCase) update_package_for_api(pkg Package, name string, url string, description string, caller User) !Package {
+	if !(caller.is_admin || caller.id == pkg.user_id) {
+		return error('you do not have permission to edit this package')
+	}
+	effective_url := if url == '' { pkg.url } else { url }
+	effective_description := if description == '' { pkg.description } else { description }
+	new_stored_name := u.update_package_info_named(pkg.id, name, effective_url,
+		effective_description, caller.is_admin)!
+	return u.packages.get(new_stored_name)
 }
 
 // edited_package_name returns the stored name for a package after an edit.
