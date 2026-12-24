@@ -236,6 +236,13 @@ fn api_json_error(mut ctx Context, status http.Status, msg string) veb.Result {
 	})
 }
 
+fn api_rate_limit_error(mut ctx Context, retry_after i64) veb.Result {
+	if retry_after > 0 {
+		ctx.res.header.set(.retry_after, retry_after.str())
+	}
+	return api_json_error(mut ctx, .too_many_requests, 'too_many_requests')
+}
+
 fn api_require_auth(ctx &Context) ! {
 	if ctx.cur_user.id == 0 {
 		if ctx.bearer_auth_failed {
@@ -243,6 +250,27 @@ fn api_require_auth(ctx &Context) ! {
 		}
 		return error('authentication required')
 	}
+}
+
+// api_require_publish_scope allows full cookie-session access and restricts
+// bearer tokens to those carrying the `publish` scope.
+fn api_require_publish_scope(ctx &Context) ! {
+	api_require_auth(ctx)!
+	if ctx.api_token_hash != '' && !api_token_has_scope(ctx.api_token_scopes, entity.api_token_scope_publish) {
+		return error('token lacks publish scope')
+	}
+}
+
+fn api_token_has_scope(scopes string, wanted string) bool {
+	if wanted == '' {
+		return false
+	}
+	for part in scopes.split(',') {
+		if part.trim_space() == wanted {
+			return true
+		}
+	}
+	return false
 }
 
 fn (app &App) site_root_url(ctx &Context) string {
@@ -264,13 +292,15 @@ fn (app &App) issue_site_token(user_id int) !string {
 	plaintext := secure_random_hex(32)!
 	now := time.now().unix()
 	mut tokens := repo.api_tokens(app.db)
-	tokens.issue(user_id, hash_token(plaintext), now, now + api_token_ttl_secs)!
+	tokens.issue(user_id, hash_token(plaintext), now, now + api_token_ttl_secs,
+		entity.api_token_scope_publish)!
 	return plaintext
 }
 
 fn (app &App) auth_api_token_middleware(mut ctx Context) bool {
 	ctx.cur_user = User{}
 	ctx.api_token_hash = ''
+	ctx.api_token_scopes = ''
 	ctx.bearer_auth_failed = false
 
 	auth_header := ctx.req.header.get(.authorization) or { '' }
@@ -290,6 +320,7 @@ fn (app &App) auth_api_token_middleware(mut ctx Context) bool {
 				tokens.touch_last_used(token.id, now) or {}
 				ctx.cur_user = user
 				ctx.api_token_hash = token.token_hash
+				ctx.api_token_scopes = token.scopes
 				return true
 			}
 		}
@@ -303,13 +334,18 @@ fn (app &App) auth_api_token_middleware(mut ctx Context) bool {
 
 // @['/api/auth/device/code'; post]
 pub fn (app &App) api_device_code(mut ctx Context) veb.Result {
+	now := time.now().unix()
+	allowed, retry_after := app.device_code_limiter.allow(client_rate_limit_key(ctx), now,
+		device_code_rate_limit, device_code_rate_window_secs)
+	if !allowed {
+		return api_rate_limit_error(mut ctx, retry_after)
+	}
 	device_code := secure_random_hex(32) or {
 		return api_json_error(mut ctx, .internal_server_error, 'could not create device code')
 	}
 	user_code := generate_user_code() or {
 		return api_json_error(mut ctx, .internal_server_error, 'could not create user code')
 	}
-	now := time.now().unix()
 	mut device_auths := repo.device_auths(app.db)
 	device_auths.create(DeviceAuth{
 		device_code_hash: hash_token(device_code)
@@ -340,8 +376,19 @@ pub fn (app &App) api_device_token(mut ctx Context) veb.Result {
 		return api_json_error(mut ctx, .bad_request, 'expired_token')
 	}
 	now := time.now().unix()
+	allowed, retry_after := app.device_token_limiter.allow(client_rate_limit_key(ctx), now,
+		device_token_rate_limit, device_token_rate_window_secs)
+	if !allowed {
+		return api_rate_limit_error(mut ctx, retry_after)
+	}
+	code_hash := hash_token(device_code)
+	poll_allowed, poll_retry_after := app.device_poll_limiter.allow(code_hash, now,
+		device_code_max_polls, device_code_ttl_secs)
+	if !poll_allowed {
+		return api_rate_limit_error(mut ctx, poll_retry_after)
+	}
 	mut device_auths := repo.device_auths(app.db)
-	rec := device_auths.find_by_code_hash(hash_token(device_code)) or {
+	rec := device_auths.find_by_code_hash(code_hash) or {
 		return api_json_error(mut ctx, .bad_request, 'expired_token')
 	}
 	err_code, interval := device_poll_outcome(rec, now)
@@ -399,8 +446,12 @@ pub fn (app &App) api_cli_authorize(mut ctx Context) veb.Result {
 	}) or {
 		return api_json_error(mut ctx, .internal_server_error, 'could not start authorization')
 	}
-	auth_url := 'https://github.com/login/oauth/authorize?response_type=code&client_id=${urllib.query_escape(app.config.gh.client_id)}&scope=read:org&state=${urllib.query_escape(site_state)}&code_challenge=${urllib.query_escape(code_challenge)}&code_challenge_method=S256'
-	return ctx.redirect(auth_url)
+	return ctx.redirect(github_cli_authorize_url(app.config.gh.client_id, site_state,
+		code_challenge))
+}
+
+fn github_cli_authorize_url(client_id string, site_state string, code_challenge string) string {
+	return 'https://github.com/login/oauth/authorize?response_type=code&client_id=${urllib.query_escape(client_id)}&scope=${github_oauth_scope}&state=${urllib.query_escape(site_state)}&code_challenge=${urllib.query_escape(code_challenge)}&code_challenge_method=S256'
 }
 
 // @['/api/auth/cli/callback']
@@ -421,12 +472,12 @@ pub fn (app &App) api_cli_callback(mut ctx Context) veb.Result {
 	return ctx.redirect(target)
 }
 
-fn exchange_github_oauth_code(code string, code_verifier string, client_id string, client_secret string) !string {
+fn exchange_github_oauth_code(code string, code_verifier string, client_id string, client_secret string) !GitHubTokenResult {
 	mut header := http.new_header(key: .content_type, value: 'application/x-www-form-urlencoded')
 	header.set(.accept, 'application/json')
 	resp := http.fetch(
 		method: .post
-		url:    'https://github.com/login/oauth/access_token'
+		url:    github_oauth_token_url
 		header: header
 		data:   http.url_encode_form_data({
 			'client_id':     client_id
@@ -438,7 +489,7 @@ fn exchange_github_oauth_code(code string, code_verifier string, client_id strin
 	if resp.status_code != 200 {
 		return error('GitHub token exchange failed with status ${resp.status_code}')
 	}
-	return extract_github_access_token(resp.body)!
+	return parse_github_token_response(resp.body)!
 }
 
 // @['/api/auth/cli/token'; post]
@@ -470,11 +521,12 @@ pub fn (app &App) api_cli_token(mut ctx Context) veb.Result {
 	if !consumed {
 		return api_json_error(mut ctx, .bad_request, 'invalid_grant')
 	}
-	gh_token := exchange_github_oauth_code(code, code_verifier, app.config.gh.client_id,
+	gh_tokens := exchange_github_oauth_code(code, code_verifier, app.config.gh.client_id,
 		app.config.gh.secret) or {
 		return api_json_error(mut ctx, .unauthorized, 'github token exchange failed')
 	}
-	user := app.upsert_github_user(gh_token) or {
+	user := app.upsert_github_oauth_user(gh_tokens.access_token, gh_tokens.refresh_token,
+		gh_tokens.expires_in) or {
 		return api_json_error(mut ctx, .unauthorized, 'github authentication failed')
 	}
 	site_token := app.issue_site_token(user.id) or {
@@ -536,11 +588,21 @@ pub fn (app &App) api_revoke_current_token(mut ctx Context) veb.Result {
 
 // @['/api/repos/:owner/:repo/access']
 pub fn (app &App) api_repo_access(mut ctx Context, owner string, repo_name string) veb.Result {
-	api_require_auth(ctx) or { return api_json_error(mut ctx, .unauthorized, err.msg()) }
+	api_require_publish_scope(ctx) or {
+		if err.msg() == 'token lacks publish scope' {
+			return api_json_error(mut ctx, .forbidden, err.msg())
+		}
+		return api_json_error(mut ctx, .unauthorized, err.msg())
+	}
 	user := app.users().get_by_id(ctx.cur_user.id) or {
 		return api_json_error(mut ctx, .unauthorized, 'authentication required')
 	}
-	push, status := pkgusecase.github_repo_push_permission(user.github_token, owner, repo_name)
+	url := '${github_api_base_url}/repos/${urllib.path_escape(owner)}/${urllib.path_escape(repo_name)}'
+	mut status, mut body := app.github_api_get_with_refresh(url, user)
+	mut push := false
+	if status == 200 {
+		push, status = pkgusecase.github_push_permission_from_body(body)
+	}
 	match status {
 		200 {
 			return ctx.json({

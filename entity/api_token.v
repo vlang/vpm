@@ -13,8 +13,24 @@ pub mut:
 	expires_at   i64
 	last_used_at i64
 	revoked_at   i64
+	// Comma-separated capability scopes; site tokens are issued with 'publish'.
+	scopes string
 }
+
+pub const api_token_scope_publish = 'publish'
 
 pub fn (tok ApiToken) is_usable(now i64) bool {
 	return tok.revoked_at == 0 && tok.expires_at > now
+}
+
+pub fn (tok ApiToken) has_scope(scope string) bool {
+	if scope == '' {
+		return false
+	}
+	for part in tok.scopes.split(',') {
+		if part.trim_space() == scope {
+			return true
+		}
+	}
+	return false
 }

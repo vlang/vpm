@@ -58,6 +58,25 @@ The V CLI authenticates with opaque site tokens sent as
 - `POST /api/packages`, `PUT /api/packages/:name`: publish or update packages
   with cookie or Bearer auth; returns JSON `{"package": ...}`.
 
+### Token security
+
+- Site tokens are hashed at rest and issued with the `publish` scope. Cookie
+  sessions keep full access; bearer tokens need `publish` for package writes and
+  `/api/repos/:owner/:repo/access` (403 `{"error":"token lacks publish scope"}`).
+  `/api/me` and `DELETE /api/tokens/current` accept any valid token.
+- Stored GitHub OAuth access and refresh tokens are encrypted with AES-256-GCM
+  (`enc:v1:` prefix). Set `[auth] token_key` in `config.toml`; otherwise a
+  32-byte key is derived from `jwt.secret` and `github.client_id`. Legacy
+  plaintext rows continue to work and are upgraded on token write.
+- OAuth requests `read:org offline_access`. Expiring tokens are refreshed
+  proactively within 5 minutes of expiry or retried once after a GitHub 401.
+  GitHub Enterprise Server may omit `offline_access` refresh tokens; those
+  accounts keep working without an expiry.
+- Device endpoints are rate limited: `POST /api/auth/device/code` allows 10
+  requests per 10 minutes per IP; `GET /api/auth/device/token` allows 120 polls
+  per 15 minutes per IP and per device code. Exceeding a limit returns 429
+  `{"error":"too_many_requests"}` with `Retry-After`.
+
 ## Tailwind Setup
 Download and install Tailwinds [Standalone CLI][tailwindCli] in your local clone.
 

@@ -14,6 +14,7 @@ pub fn migrate_api_tokens(db orm.Connection) ! {
 		create table ApiToken
 	}!
 	mut db_mut := db
+	db_mut.execute("ALTER TABLE apitoken ADD COLUMN IF NOT EXISTS scopes TEXT NOT NULL DEFAULT 'publish'")!
 	db_mut.execute('CREATE INDEX IF NOT EXISTS idx_apitoken_user_id ON apitoken (user_id)')!
 }
 
@@ -23,14 +24,20 @@ pub fn api_tokens(db pg.DB) ApiTokensRepo {
 	}
 }
 
-const api_token_columns = 'id, user_id, token_hash, created_at, expires_at, last_used_at, revoked_at'
+const api_token_columns = 'id, user_id, token_hash, created_at, expires_at, last_used_at, revoked_at, scopes'
 
 // issue stores only the hash of the plaintext token and returns the stored row.
-pub fn (mut r ApiTokensRepo) issue(user_id int, token_hash string, created_at i64, expires_at i64) !ApiToken {
-	rows := r.db.exec_param_many('INSERT INTO apitoken (user_id, token_hash, created_at, expires_at, last_used_at, revoked_at)
-		 VALUES ($1, $2, $3, $4, 0, 0)
+// Site tokens default to the 'publish' scope.
+pub fn (mut r ApiTokensRepo) issue(user_id int, token_hash string, created_at i64, expires_at i64, scopes ...string) !ApiToken {
+	effective_scopes := if scopes.len > 0 && scopes[0] != '' {
+		scopes[0]
+	} else {
+		entity.api_token_scope_publish
+	}
+	rows := r.db.exec_param_many('INSERT INTO apitoken (user_id, token_hash, created_at, expires_at, last_used_at, revoked_at, scopes)
+		 VALUES ($1, $2, $3, $4, 0, 0, $5)
 		 RETURNING ${api_token_columns}',
-		[user_id.str(), token_hash, created_at.str(), expires_at.str()])!
+		[user_id.str(), token_hash, created_at.str(), expires_at.str(), effective_scopes])!
 	if rows.len == 0 {
 		return error('failed to issue api token')
 	}
@@ -69,5 +76,6 @@ fn api_token_from_row(row pg.Row) ApiToken {
 		expires_at:   row.val(4).i64()
 		last_used_at: row.val(5).i64()
 		revoked_at:   row.val(6).i64()
+		scopes:       row.val(7)
 	}
 }

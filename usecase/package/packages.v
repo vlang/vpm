@@ -60,6 +60,13 @@ pub interface OrganizationsRepo {
 	get_user_org_names(user_id int) []string
 }
 
+// GitHubTokenProvider resolves and rotates a user's stored GitHub OAuth token.
+// It is supplied by the web app; tests and standalone uses can omit it.
+pub interface GitHubTokenProvider {
+	valid_access_token(user User) !string
+	refresh_access_token(user User) !string
+}
+
 // Extract owner from GitHub URL (e.g., "https://github.com/v-hono/repo" -> "v-hono")
 // Not meant to be called on its own outside parse_repo_url.
 fn extract_owner_from_url(url string) string {
@@ -143,6 +150,17 @@ fn resolve_package_prefix(url string, username string, user_orgs []string, is_ad
 	return resolve_owner_prefix(url, username, user_orgs)
 }
 
+// github_push_permission_from_body extracts (push_access, status) from a
+// GitHub repository response body.
+pub fn github_push_permission_from_body(body string) (bool, int) {
+	parsed := json2.decode[json2.Any](body) or { return false, 0 }
+	permissions := parsed.as_map()['permissions'] or { return false, 200 }
+	perms_map := permissions.as_map()
+	push := perms_map['push'] or { json2.Any(false) }
+	admin := perms_map['admin'] or { json2.Any(false) }
+	return push.bool() || admin.bool(), 200
+}
+
 // github_repo_push_permission returns (push_access, github_status_code).
 // A zero status code means the request or response parsing failed locally.
 pub fn github_repo_push_permission(token string, owner string, repo_name string) (bool, int) {
@@ -157,12 +175,7 @@ pub fn github_repo_push_permission(token string, owner string, repo_name string)
 	if resp.status_code != 200 {
 		return false, resp.status_code
 	}
-	body := json2.decode[json2.Any](resp.body) or { return false, 0 }
-	permissions := body.as_map()['permissions'] or { return false, 200 }
-	perms_map := permissions.as_map()
-	push := perms_map['push'] or { json2.Any(false) }
-	admin := perms_map['admin'] or { json2.Any(false) }
-	return push.bool() || admin.bool(), 200
+	return github_push_permission_from_body(resp.body)
 }
 
 fn user_has_repo_write_access(token string, owner string, repo_name string) bool {
@@ -184,6 +197,46 @@ fn require_repo_write_access(url string, username string, pkg_prefix string, git
 		return
 	}
 	if !user_has_repo_write_access(github_token, parsed.owner, parsed.repo_name) {
+		return error('You do not have push access to this repository in ${pkg_prefix}')
+	}
+}
+
+// UseCase-aware token resolution: decrypts the stored token, proactively
+// refreshes near expiry, and retries once after a GitHub 401.
+fn (u UseCase) valid_github_token(user User) string {
+	return u.token_provider.valid_access_token(user) or { return '' }
+}
+
+fn (u UseCase) rotate_github_token(user User) string {
+	return u.token_provider.refresh_access_token(user) or { return '' }
+}
+
+fn (u UseCase) github_repo_push_permission(user User, owner string, repo_name string) (bool, int) {
+	token := u.valid_github_token(user)
+	mut push, mut status := github_repo_push_permission(token, owner, repo_name)
+	if status == 401 {
+		rotated := u.rotate_github_token(user)
+		if rotated != '' {
+			push, status = github_repo_push_permission(rotated, owner, repo_name)
+		}
+	}
+	return push, status
+}
+
+fn (u UseCase) user_has_repo_write_access(user User, owner string, repo_name string) bool {
+	push, status := u.github_repo_push_permission(user, owner, repo_name)
+	return status == 200 && push
+}
+
+fn (u UseCase) require_repo_write_access(url string, user User, pkg_prefix string) ! {
+	if user.is_admin {
+		return
+	}
+	parsed := parse_repo_url(url)!
+	if parsed.owner.to_lower() == user.username.to_lower() {
+		return
+	}
+	if !u.user_has_repo_write_access(user, parsed.owner, parsed.repo_name) {
 		return error('You do not have push access to this repository in ${pkg_prefix}')
 	}
 }
@@ -222,7 +275,7 @@ pub fn (u UseCase) create_with_orgs(name string, vcsUrl string, description stri
 
 	// Determine package name prefix (user or organization)
 	pkg_prefix := resolve_package_prefix(url, user.username, user_orgs, user.is_admin)
-	require_repo_write_access(url, user.username, pkg_prefix, user.github_token, user.is_admin) or {
+	u.require_repo_write_access(url, user, pkg_prefix) or {
 		return err
 	}
 
@@ -276,8 +329,7 @@ pub fn (u UseCase) delete(package_id int, user_id int, is_admin bool) ! {
 			return error('package ${package_id} user_id is not valid')
 		}
 		if stored_package_requires_repo_write_access(pkg, owner.username) {
-			require_repo_write_access(pkg.url, owner.username, package_prefix(pkg.name),
-				owner.github_token, false) or { return err }
+			u.require_repo_write_access(pkg.url, owner, package_prefix(pkg.name)) or { return err }
 		}
 	}
 	return u.packages.delete(package_id, pkg.user_id)
@@ -383,7 +435,7 @@ pub fn (u UseCase) update_package_info_named(package_id int, name string, url st
 		resolve_owner_prefix(repo_url, usr.username, user_orgs)
 	}
 	if !caller_is_admin {
-		require_repo_write_access(repo_url, usr.username, pkg_prefix, usr.github_token, false) or {
+		u.require_repo_write_access(repo_url, usr, pkg_prefix) or {
 			return err
 		}
 	}

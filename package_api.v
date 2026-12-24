@@ -40,7 +40,12 @@ fn api_package_error_status(msg string) http.Status {
 
 @['/api/packages'; post]
 pub fn (app &App) api_create_package(mut ctx Context) veb.Result {
-	api_require_auth(ctx) or { return api_json_error(mut ctx, .unauthorized, err.msg()) }
+	api_require_publish_scope(ctx) or {
+		if err.msg() == 'token lacks publish scope' {
+			return api_json_error(mut ctx, .forbidden, err.msg())
+		}
+		return api_json_error(mut ctx, .unauthorized, err.msg())
+	}
 
 	name := api_form_value(ctx, 'name')
 	vcs_url := api_form_value(ctx, 'url', 'vcsUrl')
@@ -64,7 +69,12 @@ pub fn (app &App) api_create_package(mut ctx Context) veb.Result {
 
 @['/api/packages/:name'; put]
 pub fn (app &App) api_update_package(mut ctx Context, name string) veb.Result {
-	api_require_auth(ctx) or { return api_json_error(mut ctx, .unauthorized, err.msg()) }
+	api_require_publish_scope(ctx) or {
+		if err.msg() == 'token lacks publish scope' {
+			return api_json_error(mut ctx, .forbidden, err.msg())
+		}
+		return api_json_error(mut ctx, .unauthorized, err.msg())
+	}
 
 	pkg := app.packages().get(name) or {
 		return api_json_error(mut ctx, .not_found, 'package not found')
