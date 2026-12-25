@@ -77,6 +77,21 @@ The V CLI authenticates with opaque site tokens sent as
   per 15 minutes per IP and per device code. Exceeding a limit returns 429
   `{"error":"too_many_requests"}` with `Retry-After`.
 
+### Deploying CLI authentication
+
+1. In the GitHub OAuth app settings for the VPM site:
+   - Enable the Device flow (used by `v login` over SSH/headless terminals).
+   - Allow loopback redirect URIs on `127.0.0.1` for `v login --method=loopback`.
+   - Set the callback URL to `https://vpm.vlang.io/oauth_cb`.
+2. In `config.toml`, set `root_url`, `[github] client_id` and `secret`, and set
+   `[auth] token_key` to a stable random 32-byte key (otherwise a key is derived
+   from `jwt.secret` and `github.client_id`, so changing them breaks stored
+   tokens). Set `is_dev = false` in production; `libpq-dev` is needed to link.
+3. Deploy VPM before releasing the matching `v` CLI: `v login`, `v publish`, and
+   `v registry serve` verify tokens through `https://vpm.vlang.io`. A self-hosted
+   `v registry serve` can point at a different auth site with
+   `VPM_REGISTRY_AUTH_SITE`; Gitly instances are detected automatically.
+
 ## Tailwind Setup
 Download and install Tailwinds [Standalone CLI][tailwindCli] in your local clone.
 
