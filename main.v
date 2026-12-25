@@ -31,18 +31,22 @@ fn main() {
 	st := local.new(conf.storage_path)!
 
 	mut app := &App{
-		config:      conf
-		db:          db
-		storage:     st
-		nr_packages: 'packages'
-		last_update: time.unix(0)
+		config:               conf
+		db:                   db
+		storage:              st
+		nr_packages:          'packages'
+		last_update:          time.unix(0)
+		token_key:            conf.token_encryption_key()
+		device_code_limiter:  new_rate_limiter()
+		device_token_limiter: new_rate_limiter()
+		device_poll_limiter:  new_rate_limiter()
 	}
 
 	// Static file handling
 	app.mount_static_folder_at(os.resource_abs_path('./static'), '/')!
 
 	// Register Middleware (replaces before_request)
-	app.use(handler: app.auth_middleware)
+	app.use(handler: app.auth_api_token_middleware)
 
 	// Run veb
 	veb.run[App, Context](mut app, conf.http.port)

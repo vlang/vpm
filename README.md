@@ -39,6 +39,59 @@ install it.
 
 In order to use GitHub authentication, add GitHub client id and secret as well.
 
+## CLI authentication API
+
+The V CLI authenticates with opaque site tokens sent as
+`Authorization: Bearer <token>`. Only SHA-256 hashes are stored in Postgres.
+
+- `POST /api/auth/device/code`: start device flow; returns `device_code`,
+  `user_code`, `verification_uri`, `expires_in`, `interval`.
+- `GET /api/auth/device/token?device_code=...`: poll until approved; returns
+  `access_token` once, else `authorization_pending`, `slow_down`,
+  `expired_token` or `access_denied`.
+- `GET /device`, `POST /device/authorize`: browser approval of a `user_code`.
+- `GET /api/auth/cli/authorize`, `GET /api/auth/cli/callback`,
+  `POST /api/auth/cli/token`: loopback PKCE GitHub authorization.
+- `POST /api/auth/github-token`: exchange a GitHub token for a site token.
+- `GET /api/me`, `DELETE /api/tokens/current`,
+  `GET /api/repos/:owner/:repo/access`: identity, revocation, repo access.
+- `POST /api/packages`, `PUT /api/packages/:name`: publish or update packages
+  with cookie or Bearer auth; returns JSON `{"package": ...}`.
+
+### Token security
+
+- Site tokens are hashed at rest and issued with the `publish` scope. Cookie
+  sessions keep full access; bearer tokens need `publish` for package writes and
+  `/api/repos/:owner/:repo/access` (403 `{"error":"token lacks publish scope"}`).
+  `/api/me` and `DELETE /api/tokens/current` accept any valid token.
+- Stored GitHub OAuth access and refresh tokens are encrypted with AES-256-GCM
+  (`enc:v1:` prefix). Set `[auth] token_key` in `config.toml`; otherwise a
+  32-byte key is derived from `jwt.secret` and `github.client_id`. Legacy
+  plaintext rows continue to work and are upgraded on token write.
+- OAuth requests `read:org offline_access`. Expiring tokens are refreshed
+  proactively within 5 minutes of expiry or retried once after a GitHub 401.
+  GitHub Enterprise Server may omit `offline_access` refresh tokens; those
+  accounts keep working without an expiry.
+- Device endpoints are rate limited: `POST /api/auth/device/code` allows 10
+  requests per 10 minutes per IP; `GET /api/auth/device/token` allows 120 polls
+  per 15 minutes per IP and per device code. Exceeding a limit returns 429
+  `{"error":"too_many_requests"}` with `Retry-After`.
+
+### Deploying CLI authentication
+
+1. In the GitHub OAuth app settings for the VPM site:
+   - Enable the Device flow (used by `v login` over SSH/headless terminals).
+   - Allow loopback redirect URIs on `127.0.0.1` for `v login --method=loopback`.
+   - Set the callback URL to `https://vpm.vlang.io/oauth_cb`.
+2. In `config.toml`, set `root_url`, `[github] client_id` and `secret`, and set
+   `[auth] token_key` to a stable random 32-byte key (otherwise a key is derived
+   from `jwt.secret` and `github.client_id`, so changing them breaks stored
+   tokens). Set `is_dev = false` in production; `libpq-dev` is needed to link.
+3. Deploy VPM before releasing the matching `v` CLI: `v login`, `v publish`, and
+   `v registry serve` verify tokens through `https://vpm.vlang.io`. A self-hosted
+   `v registry serve` can point at a different auth site with
+   `VPM_REGISTRY_AUTH_SITE` (for example a Gitly instance).
+
 ## Tailwind Setup
 Download and install Tailwinds [Standalone CLI][tailwindCli] in your local clone.
 

@@ -1,5 +1,6 @@
 module config
 
+import crypto.sha256
 import os
 import toml
 
@@ -7,12 +8,20 @@ pub struct Config {
 pub mut:
 	root_url     string
 	jwt          JWT
+	auth         Auth
 	gh           Github
 	http         HTTP
 	pg           Postgres
 	is_dev       bool
 	dev_user     string
 	storage_path string
+}
+
+pub struct Auth {
+pub mut:
+	// Optional 32-byte-key material for encrypting stored GitHub tokens.
+	// When empty, the key is derived from jwt.secret and github.client_id.
+	token_key string
 }
 
 pub struct JWT {
@@ -58,6 +67,9 @@ pub fn parse(data string) !Config {
 		jwt:          JWT{
 			secret: cfg.value('jwt.secret').default_to('very_secure_secret').string()
 		}
+		auth:         Auth{
+			token_key: cfg.value('auth.token_key').default_to('').string()
+		}
 		gh:           Github{
 			client_id: cfg.value_opt('github.client_id')!.string()
 			secret:    cfg.value_opt('github.secret')!.string()
@@ -76,6 +88,18 @@ pub fn parse(data string) !Config {
 		dev_user:     cfg.value('dev_user').default_to('test_user').string()
 		storage_path: cfg.value('storage_path').default_to('./vpm_storage').string()
 	}
+}
+
+// token_encryption_key returns a 32-byte AES-256 key for stored GitHub tokens.
+// An explicit [auth] token_key takes precedence; otherwise derive a stable key
+// from the JWT secret and GitHub OAuth client id.
+pub fn (c Config) token_encryption_key() []u8 {
+	material := if c.auth.token_key != '' {
+		c.auth.token_key
+	} else {
+		'${c.jwt.secret}:${c.gh.client_id}'
+	}
+	return sha256.sum256(material.bytes())
 }
 
 pub fn generate(path string) ! {

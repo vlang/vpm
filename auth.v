@@ -16,12 +16,6 @@ struct GitHubOrg {
 	login string
 }
 
-struct GitHubAccessTokenResponse {
-	access_token      string
-	error             string
-	error_description string
-}
-
 const random = 'qwertyuiopasdfghjklzxcvbnmQWERTYUIOPASDFGHJKLZXCVBNM1234567890'
 
 fn random_string(len int) string {
@@ -35,69 +29,34 @@ fn random_string(len int) string {
 
 const orgs_per_page = 100
 
-fn fetch_all_user_org_names(token string) ![]string {
+fn github_org_names_from_body(body string) ![]string {
+	gh_orgs := json2.decode[[]GitHubOrg](body)!
+	mut names := []string{cap: gh_orgs.len}
+	for org in gh_orgs {
+		names << org.login
+	}
+	return names
+}
+
+// fetch_all_user_org_names loads organization memberships using a stored user
+// token, refreshing it on expiry or a GitHub 401.
+fn (app &App) fetch_all_user_org_names(user User) ![]string {
 	mut names := []string{}
 	mut page := 1
 	for {
-		resp := http.fetch(
-			url:    'https://api.github.com/user/orgs?per_page=${orgs_per_page}&page=${page}'
-			method: .get
-			header: http.new_header(key: .authorization, value: 'token ${token}')
-		)!
-
-		if resp.status_code != 200 {
-			return error('GitHub returned status ${resp.status_code} while fetching organizations')
+		url := '${github_api_base_url}/user/orgs?per_page=${orgs_per_page}&page=${page}'
+		status, body := app.github_api_get_with_refresh(url, user)
+		if status != 200 {
+			return error('GitHub returned status ${status} while fetching organizations')
 		}
-
-		gh_orgs := json2.decode[[]GitHubOrg](resp.body)!
-		for org in gh_orgs {
-			names << org.login
-		}
-
-		if gh_orgs.len < orgs_per_page {
+		orgs := github_org_names_from_body(body)!
+		names << orgs
+		if orgs.len < orgs_per_page {
 			break
 		}
 		page++
 	}
 	return names
-}
-
-fn extract_github_access_token(body string) !string {
-	trimmed_body := body.trim_space()
-	if trimmed_body == '' {
-		return error('GitHub OAuth response was empty')
-	}
-	if trimmed_body.starts_with('{') {
-		token_resp := json2.decode[GitHubAccessTokenResponse](trimmed_body)!
-		if token_resp.access_token != '' {
-			return token_resp.access_token
-		}
-		if token_resp.error_description != '' {
-			return error(token_resp.error_description)
-		}
-		if token_resp.error != '' {
-			return error(token_resp.error)
-		}
-		return error('GitHub OAuth response did not include access_token')
-	}
-
-	values := urllib.parse_query(trimmed_body)!
-	if token := values.get('access_token') {
-		if token != '' {
-			return token
-		}
-	}
-	if err_description := values.get('error_description') {
-		if err_description != '' {
-			return error(err_description)
-		}
-	}
-	if err_name := values.get('error') {
-		if err_name != '' {
-			return error(err_name)
-		}
-	}
-	return error('GitHub OAuth response did not include access_token')
 }
 
 fn extract_github_oauth_code(raw_url string) !string {
@@ -113,83 +72,105 @@ fn extract_github_oauth_code(raw_url string) !string {
 	return code
 }
 
-fn (app &App) oauth_cb(mut ctx Context) veb.Result {
-	code := extract_github_oauth_code(ctx.req.url) or {
-		println('failed to get GitHub OAuth code: ${err}')
-		return ctx.redirect('/')
-	}
+// upsert_github_user validates an incoming caller-owned GitHub token (PAT or
+// OAuth access token), creates or loads the matching VPM user, stores the token
+// encrypted at rest, and refreshes cached organization memberships.
+fn (app &App) upsert_github_user(token string) !User {
+	return app.store_github_user_token(token, '', 0)
+}
 
-	resp := http.post_form('https://github.com/login/oauth/access_token', {
-		'client_id':     app.config.gh.client_id
-		'client_secret': app.config.gh.secret
-		'code':          code
-	}) or { return ctx.redirect('/') }
-	token := extract_github_access_token(resp.body) or {
-		println('failed to get GitHub access token: ${err}')
-		return ctx.redirect('/')
+// upsert_github_oauth_user stores an OAuth access token together with its
+// refresh token and expires_in-derived expiry.
+fn (app &App) upsert_github_oauth_user(token string, refresh_token string, expires_in i64) !User {
+	return app.store_github_user_token(token, refresh_token, expires_in)
+}
+
+fn (app &App) store_github_user_token(token string, refresh_token string, expires_in i64) !User {
+	if token == '' {
+		return error('empty GitHub token')
 	}
 	user_js := http.fetch(
-		url:    'https://api.github.com/user'
+		url:    '${github_api_base_url}/user'
 		method: .get
 		header: http.new_header(key: .authorization, value: 'token ${token}')
-	) or { panic(err) }
+	)!
 	if user_js.status_code != 200 {
-		println('GitHub returned status ${user_js.status_code} while fetching user')
-		return ctx.redirect('/')
+		return error('GitHub returned status ${user_js.status_code} while fetching user')
 	}
-	gh_user := json2.decode[GitHubUser](user_js.body) or {
-		println('cant decode')
-		return ctx.redirect('/')
-	}
+	gh_user := json2.decode[GitHubUser](user_js.body)!
 	login := gh_user.login.replace(' ', '')
 	if login.len < 2 {
-		return ctx.redirect('/new')
+		return error('GitHub login is missing')
 	}
-	println('login =${login}')
-	mut random_id := random_string(20)
 	user := User{
 		username:  login
-		random_id: random_id
+		random_id: random_string(20)
 	}
 	sql app.db {
 		insert user into User
 	} or {
 		// can already exist, do nothing
 	}
-	// Fetch the newly created or existing user through UsersRepo and set the
-	// authentication cookies. Using the repository keeps this lookup consistent with the ORM's
-	// lowercase `user` table name and avoids relying on a raw, incorrectly quoted `"User"` query.
+	// Fetch the newly created or existing user through UsersRepo so the lookup
+	// uses the ORM's lowercase `user` table name.
 	existing_user := app.users().get_by_name(login) or {
-		panic('user was just inserted but could not be found by username: ${login}')
+		return error('user could not be found after GitHub login: ${login}')
 	}
 	user_id := existing_user.id
-	random_id = existing_user.random_id
-	// Store the GitHub token for repository level permission checks during package creation and updates.
-	repo.users(app.db).update_github_token(user_id, token) or {
-		println('failed to save github token, aborting login: ${err}')
-		return ctx.redirect('/')
-	}
+	app.store_github_oauth_tokens(user_id, GitHubTokenResult{
+		access_token:  token
+		refresh_token: refresh_token
+		expires_in:    expires_in
+	})!
 	// Refresh cached organization memberships without clearing them on a transient GitHub failure.
 	// Package operations still require a live repository permission check.
 	mut orgs_repo := repo.organizations(app.db)
-	if org_names := fetch_all_user_org_names(token) {
-		orgs_repo.save_user_organizations(user_id, org_names) or {
-			println('failed to save orgs, aborting login: ${err}')
-			return ctx.redirect('/')
-		}
-	} else {
-		println('failed to fetch orgs, keeping existing memberships this login: ${err}')
+	saved_user := app.users().get_by_id(user_id) or { existing_user }
+	if org_names := app.fetch_all_user_org_names(saved_user) {
+		orgs_repo.save_user_organizations(user_id, org_names)!
+	}
+	return saved_user
+}
+
+fn (app &App) oauth_cb(mut ctx Context) veb.Result {
+	code := extract_github_oauth_code(ctx.req.url) or {
+		println('failed to get GitHub OAuth code: ${err}')
+		return ctx.redirect('/')
+	}
+
+	resp := http.post_form(github_oauth_token_url, {
+		'client_id':     app.config.gh.client_id
+		'client_secret': app.config.gh.secret
+		'code':          code
+	}) or { return ctx.redirect('/') }
+	result := parse_github_token_response(resp.body) or {
+		println('failed to get GitHub access token: ${err}')
+		return ctx.redirect('/')
+	}
+	user := app.upsert_github_oauth_user(result.access_token, result.refresh_token,
+		result.expires_in) or {
+		println('failed to complete GitHub login: ${err}')
+		return ctx.redirect('/')
 	}
 
 	ctx.set_cookie(
 		name:  'id'
-		value: user_id.str()
+		value: user.id.str()
 	)
 	ctx.set_cookie(
 		name:  'q'
-		value: random_id
+		value: user.random_id
 	)
-	println('redirecting to /new')
+	// Continue the terminal device authorization after the user logs in.
+	pending_code := device_user_code_from_callback(ctx)
+	if pending_code != '' {
+		ctx.set_cookie(
+			name:    'device_user_code'
+			value:   ''
+			max_age: -1
+		)
+		return ctx.redirect('/device?user_code=${urllib.query_escape(pending_code)}')
+	}
 	return ctx.redirect('/new')
 }
 
@@ -208,8 +189,7 @@ fn (app &App) auth_user(mut ctx Context) {
 }
 
 pub fn (app &App) auth_middleware(mut ctx Context) bool {
-	app.auth_user(mut ctx)
-	return true
+	return app.auth_api_token_middleware(mut ctx)
 }
 
 /*
@@ -239,7 +219,38 @@ fn (mut app App) auth() {
 */
 
 fn (app &App) login_link() string {
-	return 'https://github.com/login/oauth/authorize?response_type=code&client_id=${app.config.gh.client_id}&scope=read:org'
+	return 'https://github.com/login/oauth/authorize?response_type=code&client_id=${urllib.query_escape(app.config.gh.client_id)}&scope=${github_oauth_scope}'
+}
+
+// login_link_for_device carries the typed device user code through GitHub OAuth
+// so the approval page can be shown again after login.
+fn (app &App) login_link_for_device(user_code string) string {
+	if user_code == '' {
+		return app.login_link()
+	}
+	return '${app.login_link()}&state=${urllib.query_escape(user_code)}'
+}
+
+// device_user_code_from_callback reads the user code carried through the GitHub
+// OAuth state parameter or the cookie set on GET /device.
+fn device_user_code_from_callback(ctx &Context) string {
+	if question_mark_idx := ctx.req.url.index('?') {
+		if values := urllib.parse_query(ctx.req.url[question_mark_idx + 1..]) {
+			if state := values.get('state') {
+				code := normalize_user_code(state)
+				if code.len == 9 {
+					return code
+				}
+			}
+		}
+	}
+	if cookie := ctx.get_cookie('device_user_code') {
+		code := normalize_user_code(cookie)
+		if code.len == 9 {
+			return code
+		}
+	}
+	return ''
 }
 
 fn github_oauth_app_access_link(client_id string) string {

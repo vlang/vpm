@@ -14,8 +14,11 @@ pub struct Context {
 	veb.Context
 pub mut:
 	// Request-specific data moved here
-	cur_user User
-	title    string
+	cur_user           User
+	title              string
+	api_token_hash     string
+	api_token_scopes   string
+	bearer_auth_failed bool
 }
 
 @[heap]
@@ -27,6 +30,12 @@ pub mut:
 	// Global/Shared data stays here
 	db      pg.DB
 	storage storage.Provider
+
+	// AES-256 key for stored GitHub tokens and bounded in-memory rate limiters.
+	token_key            []u8
+	device_code_limiter  &RateLimiter
+	device_token_limiter &RateLimiter
+	device_poll_limiter  &RateLimiter
 
 	// Shared cache data (Requires synchronization if updated concurrently,
 	// but assuming single-threaded worker or simple reads for now)
@@ -41,16 +50,17 @@ pub mut:
 // Helper accessors now take the App (global)
 fn (app &App) packages() package.UseCase {
 	return package.UseCase{
-		categories:    repo.categories(app.db)
-		packages:      repo.packages(app.db)
-		users:         repo.users(app.db)
-		organizations: repo.organizations(app.db)
+		categories:     repo.categories(app.db)
+		packages:       repo.packages(app.db)
+		users:          app.users_repo()
+		organizations:  repo.organizations(app.db)
+		token_provider: app
 	}
 }
 
 fn (app &App) users() user.UseCase {
 	return user.UseCase{
-		users: repo.users(app.db)
+		users: app.users_repo()
 	}
 }
 
