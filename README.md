@@ -90,7 +90,7 @@ The V CLI authenticates with opaque site tokens sent as
 3. Deploy VPM before releasing the matching `v` CLI: `v login`, `v publish`, and
    `v registry serve` verify tokens through `https://vpm.vlang.io`. A self-hosted
    `v registry serve` can point at a different auth site with
-   `VPM_REGISTRY_AUTH_SITE`; Gitly instances are detected automatically.
+   `VPM_REGISTRY_AUTH_SITE` (for example a Gitly instance).
 
 ## Tailwind Setup
 Download and install Tailwinds [Standalone CLI][tailwindCli] in your local clone.
