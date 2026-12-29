@@ -9,6 +9,7 @@ import repo
 import time
 
 const max_package_url_len = 75
+const max_package_name_len = package.max_name_len
 const config_file = './config.toml'
 
 fn main() {
