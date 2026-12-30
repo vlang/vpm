@@ -60,37 +60,106 @@ pub interface OrganizationsRepo {
 	get_user_org_names(user_id int) []string
 }
 
+// ascii_eq_ignore_case compares two ASCII strings without heap allocations.
+@[direct_array_access]
+fn ascii_eq_ignore_case(a string, b string) bool {
+	if a.len != b.len {
+		return false
+	}
+	for i := 0; i < a.len; i++ {
+		mut ca := a[i]
+		mut cb := b[i]
+		if ca >= `A` && ca <= `Z` {
+			ca += 32
+		}
+		if cb >= `A` && cb <= `Z` {
+			cb += 32
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
+
+// strip_github_prefix returns the slice after `http(s)://github.com/` without allocating.
+fn strip_github_prefix(url string) string {
+	mut s := url
+	if s.starts_with('https://') {
+		s = s[8..]
+	} else if s.starts_with('http://') {
+		s = s[7..]
+	}
+	if s.starts_with('github.com/') {
+		return s[11..]
+	}
+	return s
+}
+
+fn first_path_segment(path string) string {
+	for i := 0; i < path.len; i++ {
+		if path[i] == `/` {
+			return path[..i]
+		}
+	}
+	return path
+}
+
 // Extract owner from GitHub URL (e.g., "https://github.com/v-hono/repo" -> "v-hono")
 // Not meant to be called on its own outside parse_repo_url.
 fn extract_owner_from_url(url string) string {
-	// Remove protocol
-	mut path := url.replace('https://', '').replace('http://', '')
-	// Remove host
-	if path.starts_with('github.com/') {
-		path = path.replace('github.com/', '')
-	}
-	// Get first path segment (owner)
-	parts := path.split('/')
-	if parts.len > 0 {
-		return parts[0]
-	}
-	return ''
+	return first_path_segment(strip_github_prefix(url))
 }
 
 fn extract_repo_name_from_url(url string) string {
-	mut path := url.replace('https://', '').replace('http://', '')
-	if path.starts_with('github.com/') {
-		path = path.replace('github.com/', '')
+	path := strip_github_prefix(url)
+	mut first_slash := -1
+	for i := 0; i < path.len; i++ {
+		if path[i] == `/` {
+			first_slash = i
+			break
+		}
 	}
-	parts := path.split('/')
-	if parts.len < 2 {
+	if first_slash < 0 || first_slash + 1 >= path.len {
 		return ''
 	}
-	mut name := parts[1].all_before('?').all_before('#')
+	mut end := path.len
+	for i := first_slash + 1; i < path.len; i++ {
+		c := path[i]
+		if c == `/` || c == `?` || c == `#` {
+			end = i
+			break
+		}
+	}
+	mut name := path[first_slash + 1..end]
 	if name.ends_with('.git') {
 		name = name[..name.len - 4]
 	}
 	return name
+}
+
+fn has_unsafe_url_syntax(path string) bool {
+	for i := 0; i < path.len; i++ {
+		c := path[i]
+		if c <= 0x20 || c == 0x7f || c == `@` || c == `\\` {
+			return true
+		}
+	}
+	// Reject dot-segments (`..` or `/./`) that could escape canonical repo paths.
+	mut start := 0
+	for i := 0; i <= path.len; i++ {
+		if i == path.len || path[i] == `/` || path[i] == `?` || path[i] == `#` {
+			seg := path[start..i]
+			if seg == '..' || seg == '.' {
+				return true
+			}
+			if i < path.len && (path[i] == `?` || path[i] == `#`) {
+				break
+			}
+			start = i + 1
+		}
+	}
+	return false
 }
 
 // ParsedRepoUrl is an (owner, repo) pair that has been confirmed to come
@@ -105,13 +174,23 @@ fn parse_repo_url(url string) !ParsedRepoUrl {
 	for vcs in allowed_vcs {
 		for protocol in vcs.protocols {
 			for host in vcs.hosts {
-				if !url.starts_with(vcs.format_url(protocol, host, '')) {
+				prefix := vcs.format_url(protocol, host, '')
+				if !url.starts_with(prefix) {
 					continue
+				}
+				rest := url[prefix.len..]
+				if has_unsafe_url_syntax(rest) {
+					return error('unsafe repository URL path')
+				}
+				owner := extract_owner_from_url(url)
+				repo_name := extract_repo_name_from_url(url)
+				if owner == '' || repo_name == '' {
+					return error('incomplete repository URL: expected owner and repository')
 				}
 				return ParsedRepoUrl{
 					vcs_name:  vcs.name
-					owner:     extract_owner_from_url(url)
-					repo_name: extract_repo_name_from_url(url)
+					owner:     owner
+					repo_name: repo_name
 				}
 			}
 		}
@@ -119,14 +198,54 @@ fn parse_repo_url(url string) !ParsedRepoUrl {
 	return error('unsupported vcs')
 }
 
+// PackagePin describes a pinned package manifest entry with optional Git revision
+// and content digest (inspired by Blood's lock/manifest integrity verification).
+pub struct PackagePin {
+pub:
+	name   string
+	url    string
+	rev    string
+	digest string
+}
+
+@[direct_array_access]
+fn is_hex_digest(s string, expected_len int) bool {
+	if s.len != expected_len {
+		return false
+	}
+	for i := 0; i < s.len; i++ {
+		c := s[i]
+		if !((c >= `0` && c <= `9`) || (c >= `a` && c <= `f`) || (c >= `A` && c <= `F`)) {
+			return false
+		}
+	}
+	return true
+}
+
+// validate_package_pin enforces manifest name safety, canonical GitHub VCS
+// coordinates, and pinning integrity (40/64-hex Git commit SHA and 64-hex
+// SHA-256 / BLAKE3 content digest when supplied).
+pub fn validate_package_pin(pin PackagePin) !ParsedRepoUrl {
+	if !is_valid_mod_name(pin.name) {
+		return error('invalid package manifest name "${pin.name}"')
+	}
+	parsed := parse_repo_url(pin.url)!
+	if pin.rev != '' && !is_hex_digest(pin.rev, 40) && !is_hex_digest(pin.rev, 64) {
+		return error('invalid pinned revision "${pin.rev}": expected 40 or 64 hex characters')
+	}
+	if pin.digest != '' && !is_hex_digest(pin.digest, 64) {
+		return error('invalid pinned digest "${pin.digest}": expected 64 hex characters')
+	}
+	return parsed
+}
+
 fn resolve_owner_prefix(url string, username string, user_orgs []string) string {
 	parsed := parse_repo_url(url) or { return username }
-	owner := parsed.owner.to_lower()
-	if owner == username.to_lower() {
+	if ascii_eq_ignore_case(parsed.owner, username) {
 		return username
 	}
 	for org in user_orgs {
-		if owner == org.to_lower() {
+		if ascii_eq_ignore_case(parsed.owner, org) {
 			return org
 		}
 	}
@@ -173,7 +292,7 @@ fn require_repo_write_access(url string, username string, pkg_prefix string, git
 		return
 	}
 	parsed := parse_repo_url(url)!
-	if parsed.owner.to_lower() == username.to_lower() {
+	if ascii_eq_ignore_case(parsed.owner, username) {
 		return
 	}
 	if !user_has_repo_write_access(github_token, parsed.owner, parsed.repo_name) {
@@ -248,10 +367,10 @@ fn package_prefix(pkg_name string) string {
 
 fn stored_package_requires_repo_write_access(pkg Package, username string) bool {
 	parsed := parse_repo_url(pkg.url) or { return false }
-	if parsed.owner.to_lower() == username.to_lower() {
+	if ascii_eq_ignore_case(parsed.owner, username) {
 		return false
 	}
-	return package_prefix(pkg.name).to_lower() == parsed.owner.to_lower()
+	return ascii_eq_ignore_case(package_prefix(pkg.name), parsed.owner)
 }
 
 // Delete a package after verifying ownership and for organization packages,
@@ -416,17 +535,15 @@ pub fn check_vcs(url string, username string, is_admin bool) !string {
 
 pub fn check_vcs_with_orgs(url string, username string, user_orgs []string, is_admin bool) !string {
 	parsed := parse_repo_url(url)!
-	owner := parsed.owner.to_lower()
-	username_lower := username.to_lower()
 
 	// Check if URL belongs to user's account
-	if owner == username_lower {
+	if ascii_eq_ignore_case(parsed.owner, username) {
 		return parsed.vcs_name
 	}
 
 	// Check if URL belongs to one of user's organizations
 	for org in user_orgs {
-		if owner == org.to_lower() {
+		if ascii_eq_ignore_case(parsed.owner, org) {
 			return parsed.vcs_name
 		}
 	}
@@ -438,12 +555,26 @@ pub fn check_vcs_with_orgs(url string, username string, user_orgs []string, is_a
 	return error('You must submit a package from your own account or an organization you belong to')
 }
 
+@[direct_array_access]
 pub fn is_valid_mod_name(s string) bool {
 	if s.len > max_name_len || s.len < 2 {
 		return false
 	}
-	for c in s {
-		if !(c >= `A` && c <= `Z`) && !(c >= `a` && c <= `z`) && !(c >= `0` && c <= `9`) && c != `.` {
+	if s[0] == `.` || s[s.len - 1] == `.` {
+		return false
+	}
+	mut prev_dot := false
+	for i := 0; i < s.len; i++ {
+		c := s[i]
+		if c == `.` {
+			if prev_dot {
+				return false
+			}
+			prev_dot = true
+			continue
+		}
+		prev_dot = false
+		if !(c >= `A` && c <= `Z`) && !(c >= `a` && c <= `z`) && !(c >= `0` && c <= `9`) {
 			return false
 		}
 	}
