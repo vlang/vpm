@@ -45,12 +45,17 @@ pub fn (u UseCase) add_category_to_package(category_id int, package_id int) ! {
 // every category is refreshed afterwards.
 pub fn (u UseCase) set_package_categories(package_id int, category_slugs []string) ! {
 	categories := u.categories.get_all()!
-	mut category_ids := []int{}
+	mut slug_to_id := map[string]int{}
+	for category in categories {
+		slug_to_id[category.slug] = category.id
+	}
+	mut category_ids := []int{cap: category_slugs.len}
+	mut seen_ids := map[int]bool{}
 	for slug in category_slugs {
-		for category in categories {
-			if category.slug == slug && category.id !in category_ids {
-				category_ids << category.id
-			}
+		id := slug_to_id[slug] or { continue }
+		if id !in seen_ids {
+			seen_ids[id] = true
+			category_ids << id
 		}
 	}
 
