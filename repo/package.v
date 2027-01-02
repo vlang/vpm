@@ -1,5 +1,6 @@
 module repo
 
+import db.pg
 import orm
 import entity { Package }
 
@@ -115,7 +116,7 @@ pub fn (p PackagesRepo) create_package(package Package) ! {
 
 	sql p.db {
 		insert package into Package
-	} or { return err }
+	} or { return name_conflict_or(err) }
 }
 
 pub fn (p PackagesRepo) get_recently_updated_packages() []Package {
@@ -151,11 +152,19 @@ pub fn (p PackagesRepo) update_package_stars(package_id int, stars int) ! {
 pub fn (p PackagesRepo) update_package_info(package_id int, name string, url string, description string) ! {
 	sql p.db {
 		update Package set name = name, url = url, description = description where id == package_id
-	}!
+	} or { return name_conflict_or(err) }
 }
 
 pub fn (p PackagesRepo) update_package_name(package_id int, name string) ! {
 	sql p.db {
 		update Package set name = name where id == package_id
-	}!
+	} or { return name_conflict_or(err) }
+}
+
+// name_conflict_or replaces the database error for a taken package name with a plain message.
+fn name_conflict_or(err IError) IError {
+	if err is pg.PgError && err.sqlstate == '23505' {
+		return error('A package with this name already exists')
+	}
+	return err
 }

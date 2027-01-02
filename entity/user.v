@@ -19,7 +19,8 @@ pub mut:
 	random_id string @[json: '-']
 
 	// GitHub OAuth token used for repository permission checks during package operations.
-	// It must never be included in serialized User values.
+	// It must never be included in serialized User values. `repo.UsersRepo` encrypts it in the
+	// database when a key is configured, and returns it decrypted.
 	github_token string @[json: '-']
 
 	created_at time.Time = time.now()

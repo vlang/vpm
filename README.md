@@ -39,6 +39,67 @@ install it.
 
 In order to use GitHub authentication, add GitHub client id and secret as well.
 
+## CLI authentication API
+
+`v login` gets a site token with the OAuth device flow, and sends it as
+`Authorization: Bearer <token>`.
+
+- `POST /api/auth/device/code` starts a login. It returns `device_code`, `user_code`,
+  `verification_uri`, `expires_in` and `interval`.
+- `GET /device` shows a form for the `user_code`. The user logs in with GitHub and approves it.
+- `GET /api/auth/device/token?device_code=...` is polled every `interval` seconds. It returns
+  `access_token`, `token_type`, `username` and `expires_in` once. Until then, it returns status 400
+  with the `error` `authorization_pending`, `slow_down`, `expired_token` or `access_denied`.
+- `GET /api/me` returns the `id`, `username` and `is_admin` of the user.
+- `DELETE /api/tokens/current` revokes the token that it is called with.
+- `GET /api/repos/:owner/:repo/access` returns `{"push": true}` if the user can push to the GitHub
+  repository.
+- `POST /api/packages` and `PUT /api/packages/:name` publish and update a package. The form fields
+  are `name`, `url`, `description` and `category_<slug>=1`. They return `{"package": ...}`.
+
+Errors are returned as `{"error": "..."}`.
+
+Site tokens expire after 30 days, and only their SHA-256 hashes are stored. They are issued with the
+`publish` scope, which the repository and package routes require. The other routes of this list that
+need a user accept any valid token. The web pages, including the approval of a device code, and the
+deletion of packages accept only the cookie session of a browser.
+
+A client can start 10 logins in 10 minutes, and a user can submit 10 codes in 10 minutes. Above a
+limit the status is 429, with a `Retry-After` header. The limits are kept in memory.
+
+### Configuration
+
+Set `root_url` in `config.toml` to the public URL of the site. It is used for `verification_uri`,
+and cookies are marked `Secure` if it starts with `https://`. To log in on a local server, set it
+to the `http://` URL that you open. The callback URL of the GitHub OAuth app must be
+`<root_url>/oauth_cb`.
+
+If the site runs behind a reverse proxy, list the IP addresses of the proxy. Otherwise all
+clients share the login limit of the proxy's address:
+
+```toml
+[http]
+port = 8081
+trusted_proxies = ["127.0.0.1"]
+```
+
+The proxy must append the client address to `X-Forwarded-For`, and must not pass on
+`CF-Connecting-IP` and `X-Real-Ip` headers that clients send.
+
+VPM stores the GitHub token of each user, to check access to organization repositories. By default
+it is stored in Postgres as plain text. To encrypt it with AES-256-GCM, set a key of 64
+hexadecimal characters, for example the output of `openssl rand -hex 32`:
+
+```toml
+[auth]
+token_key = "..."
+```
+
+Tokens that are already stored stay in plain text until their user logs in again. Encryption does
+not help if an attacker can read both the database and `config.toml`. If the key is changed, removed
+or lost, or if GitHub no longer accepts a stored token, users have to log in to VPM again before
+they can publish packages of an organization.
+
 ## Tailwind Setup
 Download and install Tailwinds [Standalone CLI][tailwindCli] in your local clone.
 

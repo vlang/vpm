@@ -1,6 +1,6 @@
 module main
 
-import rand
+import crypto.subtle
 import net.http
 import net.urllib
 import json2
@@ -22,28 +22,21 @@ struct GitHubAccessTokenResponse {
 	error_description string
 }
 
-const random = 'qwertyuiopasdfghjklzxcvbnmQWERTYUIOPASDFGHJKLZXCVBNM1234567890'
-
-fn random_string(len int) string {
-	mut buf := [`0`].repeat(len)
-	for i := 0; i < len; i++ {
-		idx := rand.intn(random.len) or { 0 }
-		buf[i] = random[idx]
-	}
-	return buf.str()
-}
-
 const orgs_per_page = 100
+// Number of random bytes in the session secret of a user, which is stored in hexadecimal.
+const session_secret_bytes = 32
+const oauth_state_cookie = 'oauth_state'
+const oauth_state_ttl_secs = 10 * 60
 
-fn fetch_all_user_org_names(token string) ![]string {
+fn (app &App) fetch_all_user_org_names(token string) ![]string {
 	mut names := []string{}
 	mut page := 1
 	for {
-		resp := http.fetch(
+		resp := app.fetch(http.FetchConfig{
 			url:    'https://api.github.com/user/orgs?per_page=${orgs_per_page}&page=${page}'
 			method: .get
 			header: http.new_header(key: .authorization, value: 'token ${token}')
-		)!
+		})!
 
 		if resp.status_code != 200 {
 			return error('GitHub returned status ${resp.status_code} while fetching organizations')
@@ -100,6 +93,32 @@ fn extract_github_access_token(body string) !string {
 	return error('GitHub OAuth response did not include access_token')
 }
 
+// cookie returns a session cookie with the attributes that all cookies of this site use.
+// A negative `max_age` deletes the cookie.
+fn (app &App) cookie(name string, value string, max_age int) http.Cookie {
+	return http.Cookie{
+		name:      name
+		value:     value
+		path:      '/'
+		max_age:   max_age
+		secure:    app.config.root_url.starts_with('https://')
+		http_only: true
+		same_site: .same_site_lax_mode
+	}
+}
+
+// login sends the browser to GitHub with a random state, which `oauth_cb` compares with the
+// cookie, so that another site cannot log the browser in to an account of its choice.
+@['/login']
+fn (app &App) login(mut ctx Context) veb.Result {
+	state := secure_random_hex(32) or {
+		println('failed to create GitHub OAuth state: ${err}')
+		return ctx.redirect('/')
+	}
+	ctx.set_cookie(app.cookie(oauth_state_cookie, state, oauth_state_ttl_secs))
+	return ctx.redirect('https://github.com/login/oauth/authorize?response_type=code&client_id=${app.config.gh.client_id}&scope=read:org&state=${state}')
+}
+
 fn extract_github_oauth_code(raw_url string) !string {
 	mut query := raw_url
 	if question_mark_idx := raw_url.index('?') {
@@ -114,25 +133,39 @@ fn extract_github_oauth_code(raw_url string) !string {
 }
 
 fn (app &App) oauth_cb(mut ctx Context) veb.Result {
+	state := ctx.get_cookie(oauth_state_cookie) or { '' }
+	if state == '' || subtle.constant_time_compare(state.bytes(), ctx.query['state'].bytes()) != 1 {
+		println('GitHub OAuth state mismatch')
+		return ctx.redirect('/')
+	}
+	ctx.set_cookie(app.cookie(oauth_state_cookie, '', -1))
 	code := extract_github_oauth_code(ctx.req.url) or {
 		println('failed to get GitHub OAuth code: ${err}')
 		return ctx.redirect('/')
 	}
 
-	resp := http.post_form('https://github.com/login/oauth/access_token', {
-		'client_id':     app.config.gh.client_id
-		'client_secret': app.config.gh.secret
-		'code':          code
+	resp := app.fetch(http.FetchConfig{
+		url:    'https://github.com/login/oauth/access_token'
+		method: .post
+		header: http.new_header(key: .content_type, value: 'application/x-www-form-urlencoded')
+		data:   http.url_encode_form_data({
+			'client_id':     app.config.gh.client_id
+			'client_secret': app.config.gh.secret
+			'code':          code
+		})
 	}) or { return ctx.redirect('/') }
 	token := extract_github_access_token(resp.body) or {
 		println('failed to get GitHub access token: ${err}')
 		return ctx.redirect('/')
 	}
-	user_js := http.fetch(
+	user_js := app.fetch(http.FetchConfig{
 		url:    'https://api.github.com/user'
 		method: .get
 		header: http.new_header(key: .authorization, value: 'token ${token}')
-	) or { panic(err) }
+	}) or {
+		println('failed to fetch GitHub user: ${err}')
+		return ctx.redirect('/')
+	}
 	if user_js.status_code != 200 {
 		println('GitHub returned status ${user_js.status_code} while fetching user')
 		return ctx.redirect('/')
@@ -146,7 +179,10 @@ fn (app &App) oauth_cb(mut ctx Context) veb.Result {
 		return ctx.redirect('/new')
 	}
 	println('login =${login}')
-	mut random_id := random_string(20)
+	mut random_id := secure_random_hex(session_secret_bytes) or {
+		println('failed to create a session secret: ${err}')
+		return ctx.redirect('/')
+	}
 	user := User{
 		username:  login
 		random_id: random_id
@@ -163,16 +199,26 @@ fn (app &App) oauth_cb(mut ctx Context) veb.Result {
 		panic('user was just inserted but could not be found by username: ${login}')
 	}
 	user_id := existing_user.id
-	random_id = existing_user.random_id
+	users_repo := repo.users(app.db, app.config.auth.token_key)
+	if existing_user.random_id.len == random_id.len {
+		// All browsers of a user share one session secret.
+		random_id = existing_user.random_id
+	} else {
+		// Replace a secret that an older version created with a predictable generator.
+		users_repo.update_random_id(user_id, random_id) or {
+			println('failed to replace the session secret, aborting login: ${err}')
+			return ctx.redirect('/')
+		}
+	}
 	// Store the GitHub token for repository level permission checks during package creation and updates.
-	repo.users(app.db).update_github_token(user_id, token) or {
+	users_repo.update_github_token(user_id, token) or {
 		println('failed to save github token, aborting login: ${err}')
 		return ctx.redirect('/')
 	}
 	// Refresh cached organization memberships without clearing them on a transient GitHub failure.
 	// Package operations still require a live repository permission check.
 	mut orgs_repo := repo.organizations(app.db)
-	if org_names := fetch_all_user_org_names(token) {
+	if org_names := app.fetch_all_user_org_names(token) {
 		orgs_repo.save_user_organizations(user_id, org_names) or {
 			println('failed to save orgs, aborting login: ${err}')
 			return ctx.redirect('/')
@@ -181,14 +227,11 @@ fn (app &App) oauth_cb(mut ctx Context) veb.Result {
 		println('failed to fetch orgs, keeping existing memberships this login: ${err}')
 	}
 
-	ctx.set_cookie(
-		name:  'id'
-		value: user_id.str()
-	)
-	ctx.set_cookie(
-		name:  'q'
-		value: random_id
-	)
+	ctx.set_cookie(app.cookie('id', user_id.str(), 0))
+	ctx.set_cookie(app.cookie('q', random_id, 0))
+	if _ := ctx.get_cookie(device_user_code_cookie) {
+		return ctx.redirect('/device')
+	}
 	println('redirecting to /new')
 	return ctx.redirect('/new')
 }
@@ -203,6 +246,9 @@ fn (app &App) auth_user(mut ctx Context) {
 	if id != 0 {
 		// App has the DB connection
 		cur_user := app.users().get(id, random_id) or { return }
+		if cur_user.is_blocked {
+			return
+		}
 		ctx.cur_user = cur_user
 	}
 }
@@ -239,7 +285,7 @@ fn (mut app App) auth() {
 */
 
 fn (app &App) login_link() string {
-	return 'https://github.com/login/oauth/authorize?response_type=code&client_id=${app.config.gh.client_id}&scope=read:org'
+	return '/login'
 }
 
 fn github_oauth_app_access_link(client_id string) string {

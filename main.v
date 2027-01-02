@@ -33,11 +33,12 @@ fn main() {
 	st := local.new(conf.storage_path)!
 
 	mut app := &App{
-		config:      conf
-		db:          db
-		storage:     st
-		nr_packages: 'packages'
-		last_update: time.unix(0)
+		config:          conf
+		trusted_proxies: conf.http.trusted_proxies
+		db:              db
+		storage:         st
+		nr_packages:     'packages'
+		last_update:     time.unix(0)
 	}
 
 	// Static file handling
