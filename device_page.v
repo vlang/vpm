@@ -1,124 +1,69 @@
 module main
 
 import crypto.subtle
-import entity
-import net.http
-import net.urllib
+import entity { User }
 import repo
 import time
 import veb
 
-fn verify_device_csrf(ctx &Context, root_url string) ! {
-	host := ctx.req.header.get(.host) or { '' }
-	origin := ctx.get_custom_header('Origin') or { '' }
-	referer := ctx.get_custom_header('Referer') or { '' }
-	if origin != '' {
-		if !is_same_origin_header(origin, host, root_url) {
-			return error('cross-origin request rejected')
-		}
-	} else if referer != '' {
-		if !is_same_origin_header(referer, host, root_url) {
-			return error('cross-origin request rejected')
-		}
-	}
-	cookie_token := ctx.get_cookie('device_csrf') or { '' }
-	form_token := ctx.form['csrf_token'] or { '' }
-	if cookie_token.len == 0 || form_token.len == 0
-		|| subtle.constant_time_compare(cookie_token.bytes(), form_token.bytes()) != 1 {
-		return error('invalid csrf token')
-	}
+// Set while a browser that opened the device page logs in with GitHub. It holds the user code,
+// if the page was opened with one.
+const device_user_code_cookie = 'device_user_code'
+
+// device_csrf_token binds the approval form to the cookie session of the user.
+fn device_csrf_token(user User) string {
+	return hash_token('device:${user.id}:${user.random_id}')
 }
 
-// @['/device']
-pub fn (app &App) device_page(mut ctx Context) veb.Result {
-	ctx.title = 'Authorize CLI | vpm'
-	mut raw_code := ctx.query['user_code'] or { '' }
-	if raw_code == '' {
-		raw_code = ctx.get_cookie('device_user_code') or { '' }
+// device shows the form that approves a device code.
+@['/device']
+pub fn (app &App) device(mut ctx Context) veb.Result {
+	ctx.title = 'Authorize a command line client | vpm'
+	raw_code := ctx.form['user_code'] or {
+		ctx.query['user_code'] or { ctx.get_cookie(device_user_code_cookie) or { '' } }
 	}
 	user_code := normalize_user_code(raw_code)
-	mut csrf_token := ctx.get_cookie('device_csrf') or { '' }
-	if csrf_token.len == 0 {
-		csrf_token = secure_random_hex(16) or {
-			return api_json_error(mut ctx, .internal_server_error, 'could not start session')
-		}
-		ctx.set_cookie(
-			name:      'device_csrf'
-			value:     csrf_token
-			path:      '/'
-			http_only: true
-			same_site: http.SameSite.same_site_lax_mode
-		)
-	}
-	if user_code != '' {
-		ctx.set_cookie(
-			name:      'device_user_code'
-			value:     user_code
-			path:      '/'
-			http_only: true
-			same_site: http.SameSite.same_site_lax_mode
-		)
-	}
-
-	device_error := ctx.query['error'] or { '' }
-	mut device_approved := ctx.query['approved'] == '1'
-	mut device_status := ''
-	if user_code != '' {
-		mut device_auths := repo.device_auths(app.db)
-		if rec := device_auths.find_by_user_code(user_code) {
-			device_status = rec.status
-			if rec.status == entity.device_status_pending && rec.expires_at <= time.now().unix() {
-				device_status = 'expired'
-			}
-			device_approved = device_approved || rec.status == entity.device_status_approved
-		}
-	}
-	login_url := app.login_link_for_device(user_code)
-	body := $tmpl('./templates/device.html')
-	return ctx.html(body)
-}
-
-// @['/device/authorize'; post]
-pub fn (app &App) device_authorize(mut ctx Context) veb.Result {
-	verify_device_csrf(ctx, app.config.root_url) or {
-		return api_json_error(mut ctx, .forbidden, 'invalid request origin or csrf token')
-	}
 	if !ctx.is_logged_in() {
-		return api_json_error(mut ctx, .unauthorized, 'login required')
+		ctx.set_cookie(app.cookie(device_user_code_cookie, user_code, device_code_ttl_secs))
 	}
-	mut raw_code := ctx.form['user_code'] or { '' }
-	if raw_code == '' {
-		raw_code = ctx.query['user_code'] or { '' }
+	csrf_token := device_csrf_token(ctx.cur_user)
+	return $veb.html()
+}
+
+// device_authorize approves a device code for the user of the cookie session.
+@['/device/authorize'; post]
+pub fn (mut app App) device_authorize(mut ctx Context) veb.Result {
+	if !ctx.is_logged_in() {
+		ctx.res.set_status(.unauthorized)
+		return app.device(mut ctx)
 	}
-	user_code := normalize_user_code(raw_code)
-	if user_code == '' {
-		return api_json_error(mut ctx, .bad_request, 'invalid user code')
+	if subtle.constant_time_compare(ctx.form['csrf_token'].bytes(),
+		device_csrf_token(ctx.cur_user).bytes()) != 1 {
+		ctx.res.set_status(.forbidden)
+		ctx.error('This form has expired. Please try again.')
+		return app.device(mut ctx)
 	}
 	now := time.now().unix()
+	retry_after := app.device_approve_limiter.allow(ctx.cur_user.id.str(), now)
+	if retry_after > 0 {
+		ctx.res.set_status(.too_many_requests)
+		ctx.res.header.set(.retry_after, retry_after.str())
+		ctx.error('Too many attempts. Please try again later.')
+		return app.device(mut ctx)
+	}
 	mut device_auths := repo.device_auths(app.db)
-	rec := device_auths.find_by_user_code(user_code) or {
-		return api_json_error(mut ctx, .bad_request, 'unknown or expired user code')
+	ctx.device_approved = device_auths.approve(normalize_user_code(ctx.form['user_code']),
+		ctx.cur_user.id, now) or {
+		println('failed to approve a device code: ${err}')
+		ctx.res.set_status(.internal_server_error)
+		ctx.error('Could not approve this code. Please try again.')
+		return app.device(mut ctx)
 	}
-	if rec.status != entity.device_status_pending || now >= rec.expires_at {
-		return api_json_error(mut ctx, .bad_request, 'unknown or expired user code')
+	if !ctx.device_approved {
+		ctx.res.set_status(.bad_request)
+		ctx.error('This code is unknown, expired or already used.')
+		return app.device(mut ctx)
 	}
-	site_token := app.issue_site_token(ctx.cur_user.id) or {
-		return api_json_error(mut ctx, .internal_server_error, 'could not issue token')
-	}
-	approved := device_auths.approve(user_code, ctx.cur_user.id, site_token, now) or {
-		mut tokens := repo.api_tokens(app.db)
-		tokens.revoke_by_hash(hash_token(site_token), now) or {}
-		return api_json_error(mut ctx, .internal_server_error, 'could not approve device')
-	}
-	if !approved {
-		mut tokens := repo.api_tokens(app.db)
-		tokens.revoke_by_hash(hash_token(site_token), now) or {}
-		return api_json_error(mut ctx, .conflict, 'device code already authorized')
-	}
-	ctx.set_cookie(
-		name:    'device_user_code'
-		value:   ''
-		max_age: -1
-	)
-	return ctx.redirect('/device?user_code=${urllib.query_escape(user_code)}&approved=1')
+	ctx.set_cookie(app.cookie(device_user_code_cookie, '', -1))
+	return app.device(mut ctx)
 }

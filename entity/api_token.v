@@ -1,36 +1,21 @@
 module entity
 
-// ApiToken stores only a SHA-256 hash of an opaque site token. The plaintext
-// token is handed to the client once at issuance and never persisted.
-// Timestamps are Unix seconds so expiry and revocation checks are exact and
-// independent of timezone formatting.
+pub const api_token_scope_publish = 'publish'
+
+// ApiToken is a site token of a command line client. Only the SHA-256 hash of
+// the token is stored. Timestamps are Unix seconds.
 pub struct ApiToken {
 pub mut:
-	id           int @[primary; sql: serial]
-	user_id      int
-	token_hash   string @[unique; json: '-']
-	created_at   i64
-	expires_at   i64
-	last_used_at i64
-	revoked_at   i64
-	// Comma-separated capability scopes; site tokens are issued with 'publish'.
+	id         int @[primary; sql: serial]
+	user_id    int
+	token_hash string @[unique; json: '-']
+	created_at i64
+	expires_at i64
+	// Comma-separated scopes.
 	scopes string
 }
 
-pub const api_token_scope_publish = 'publish'
-
-pub fn (tok ApiToken) is_usable(now i64) bool {
-	return tok.revoked_at == 0 && tok.expires_at > now
-}
-
+// has_scope reports whether the token was issued with `scope`.
 pub fn (tok ApiToken) has_scope(scope string) bool {
-	if scope == '' {
-		return false
-	}
-	for part in tok.scopes.split(',') {
-		if part.trim_space() == scope {
-			return true
-		}
-	}
-	return false
+	return scope in tok.scopes.split(',')
 }

@@ -9,5 +9,4 @@ pub fn migrate(db orm.Connection) ! {
 	migrate_organizations(db)!
 	migrate_api_tokens(db)!
 	migrate_device_auths(db)!
-	migrate_cli_auths(db)!
 }

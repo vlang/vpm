@@ -1,5 +1,6 @@
 module main
 
+import entity
 import net.http
 import veb
 import lib.log
@@ -29,7 +30,7 @@ fn api_package_error_status(msg string) http.Status {
 	if lower.contains('permission') || lower.contains('push access') || lower.contains('own account') {
 		return .forbidden
 	}
-	if lower.contains('already been submitted') {
+	if lower.contains('already been submitted') || lower.contains('already exists') {
 		return .conflict
 	}
 	if lower.contains('does not exist (404)') {
@@ -40,12 +41,7 @@ fn api_package_error_status(msg string) http.Status {
 
 @['/api/packages'; post]
 pub fn (app &App) api_create_package(mut ctx Context) veb.Result {
-	api_require_publish_scope(ctx) or {
-		if err.msg() == 'token lacks publish scope' {
-			return api_json_error(mut ctx, .forbidden, err.msg())
-		}
-		return api_json_error(mut ctx, .unauthorized, err.msg())
-	}
+	app.api_auth(mut ctx, entity.api_token_scope_publish) or { return api_auth_error(mut ctx, err) }
 
 	name := api_form_value(ctx, 'name')
 	vcs_url := api_form_value(ctx, 'url', 'vcsUrl')
@@ -69,17 +65,12 @@ pub fn (app &App) api_create_package(mut ctx Context) veb.Result {
 
 @['/api/packages/:name'; put]
 pub fn (app &App) api_update_package(mut ctx Context, name string) veb.Result {
-	api_require_publish_scope(ctx) or {
-		if err.msg() == 'token lacks publish scope' {
-			return api_json_error(mut ctx, .forbidden, err.msg())
-		}
-		return api_json_error(mut ctx, .unauthorized, err.msg())
-	}
+	app.api_auth(mut ctx, entity.api_token_scope_publish) or { return api_auth_error(mut ctx, err) }
 
 	pkg := app.packages().get(name) or {
 		return api_json_error(mut ctx, .not_found, 'package not found')
 	}
-	if !(ctx.cur_user.is_admin || ctx.cur_user.id == pkg.user_id) {
+	if !ctx.is_able_to_edit(pkg) {
 		return api_json_error(mut ctx, .forbidden, 'you do not have permission to edit this package')
 	}
 
@@ -94,9 +85,11 @@ pub fn (app &App) api_update_package(mut ctx Context, name string) veb.Result {
 	}
 	new_url := api_form_value(ctx, 'url', 'vcsUrl')
 	new_description := api_form_value(ctx, 'description')
-
-	updated := app.packages().update_package_for_api(pkg, new_name, new_url, new_description,
-		ctx.cur_user) or {
+	stored_name := app.packages().update_package_info(pkg.id, new_name, if new_url == '' {
+		pkg.url
+	} else {
+		new_url
+	}, if new_description == '' { pkg.description } else { new_description }, ctx.cur_user.is_admin) or {
 		return api_json_error(mut ctx, api_package_error_status(err.msg()), err.msg())
 	}
 
@@ -105,14 +98,16 @@ pub fn (app &App) api_update_package(mut ctx Context, name string) veb.Result {
 	// `v publish`) keep the existing categories intact.
 	if form_has_category_fields(ctx) {
 		categories := app.packages().get_categories() or { [] }
-		app.packages().set_package_categories(updated.id, selected_category_slugs(ctx, categories)) or {
+		app.packages().set_package_categories(pkg.id, selected_category_slugs(ctx, categories)) or {
 			log.error()
 				.add('error', err.str())
-				.add('package_id', updated.id)
+				.add('package_id', pkg.id)
 				.msg('error assigning package categories')
 		}
 	}
-	ctx.res.set_status(.ok)
+	updated := app.packages().get(stored_name) or {
+		return api_json_error(mut ctx, .not_found, 'package not found')
+	}
 	return ctx.json({
 		'package': updated
 	})

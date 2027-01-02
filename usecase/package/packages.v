@@ -12,6 +12,8 @@ pub const per_page = 6
 const max_name_len = 35
 const max_package_url_len = 75
 
+pub const login_again_message = 'GitHub no longer accepts your saved login, log in to VPM again at /login'
+
 fn default_url_formatter(protocol string, host string, username string) string {
 	return '${protocol}://${host}/${username}'
 }
@@ -58,13 +60,6 @@ pub interface UsersRepo {
 
 pub interface OrganizationsRepo {
 	get_user_org_names(user_id int) []string
-}
-
-// GitHubTokenProvider resolves and rotates a user's stored GitHub OAuth token.
-// It is supplied by the web app; tests and standalone uses can omit it.
-pub interface GitHubTokenProvider {
-	valid_access_token(user User) !string
-	refresh_access_token(user User) !string
 }
 
 // ascii_eq_ignore_case compares two ASCII strings without heap allocations.
@@ -269,37 +264,26 @@ fn resolve_package_prefix(url string, username string, user_orgs []string, is_ad
 	return resolve_owner_prefix(url, username, user_orgs)
 }
 
-// github_push_permission_from_body extracts (push_access, status) from a
-// GitHub repository response body.
-pub fn github_push_permission_from_body(body string) (bool, int) {
-	parsed := json2.decode[json2.Any](body) or { return false, 0 }
-	permissions := parsed.as_map()['permissions'] or { return false, 200 }
+// repo_push_access reports whether `token` can push to the repository, and the HTTP status of
+// GitHub's answer. The status is 401 if the token is missing or no longer accepted.
+pub fn (u UseCase) repo_push_access(token string, owner string, repo_name string) !(bool, int) {
+	if token == '' {
+		return false, 401
+	}
+	resp := u.fetch(http.FetchConfig{
+		url:    'https://api.github.com/repos/${urllib.path_escape(owner)}/${urllib.path_escape(repo_name)}'
+		method: .get
+		header: http.new_header(key: .authorization, value: 'token ${token}')
+	})!
+	if resp.status_code != 200 {
+		return false, resp.status_code
+	}
+	body := json2.decode[json2.Any](resp.body)!
+	permissions := body.as_map()['permissions'] or { return false, 200 }
 	perms_map := permissions.as_map()
 	push := perms_map['push'] or { json2.Any(false) }
 	admin := perms_map['admin'] or { json2.Any(false) }
 	return push.bool() || admin.bool(), 200
-}
-
-// github_repo_push_permission returns (push_access, github_status_code).
-// A zero status code means the request or response parsing failed locally.
-pub fn github_repo_push_permission(token string, owner string, repo_name string) (bool, int) {
-	if token == '' || owner == '' || repo_name == '' {
-		return false, 401
-	}
-	resp := http.fetch(
-		url:    'https://api.github.com/repos/${urllib.path_escape(owner)}/${urllib.path_escape(repo_name)}'
-		method: .get
-		header: http.new_header(key: .authorization, value: 'token ${token}')
-	) or { return false, 0 }
-	if resp.status_code != 200 {
-		return false, resp.status_code
-	}
-	return github_push_permission_from_body(resp.body)
-}
-
-fn user_has_repo_write_access(token string, owner string, repo_name string) bool {
-	push, status := github_repo_push_permission(token, owner, repo_name)
-	return status == 200 && push
 }
 
 // Require live repository write access for organization owned packages.
@@ -307,55 +291,21 @@ fn user_has_repo_write_access(token string, owner string, repo_name string) bool
 //
 // Use the URL owner for this decision because flattened package names don't
 // preserve the owner's username in their prefix.
-fn require_repo_write_access(url string, username string, pkg_prefix string, github_token string, is_admin bool) ! {
-	if is_admin {
-		return
-	}
-	parsed := parse_repo_url(url)!
-	if ascii_eq_ignore_case(parsed.owner, username) {
-		return
-	}
-	if !user_has_repo_write_access(github_token, parsed.owner, parsed.repo_name) {
-		return error('You do not have push access to this repository in ${pkg_prefix}')
-	}
-}
-
-// UseCase-aware token resolution: decrypts the stored token, proactively
-// refreshes near expiry, and retries once after a GitHub 401.
-fn (u UseCase) valid_github_token(user User) string {
-	return u.token_provider.valid_access_token(user) or { return '' }
-}
-
-fn (u UseCase) rotate_github_token(user User) string {
-	return u.token_provider.refresh_access_token(user) or { return '' }
-}
-
-fn (u UseCase) github_repo_push_permission(user User, owner string, repo_name string) (bool, int) {
-	token := u.valid_github_token(user)
-	mut push, mut status := github_repo_push_permission(token, owner, repo_name)
-	if status == 401 {
-		rotated := u.rotate_github_token(user)
-		if rotated != '' {
-			push, status = github_repo_push_permission(rotated, owner, repo_name)
-		}
-	}
-	return push, status
-}
-
-fn (u UseCase) user_has_repo_write_access(user User, owner string, repo_name string) bool {
-	push, status := u.github_repo_push_permission(user, owner, repo_name)
-	return status == 200 && push
-}
-
 fn (u UseCase) require_repo_write_access(url string, user User, pkg_prefix string) ! {
 	if user.is_admin {
 		return
 	}
 	parsed := parse_repo_url(url)!
-	if parsed.owner.to_lower() == user.username.to_lower() {
+	if ascii_eq_ignore_case(parsed.owner, user.username) {
 		return
 	}
-	if !u.user_has_repo_write_access(user, parsed.owner, parsed.repo_name) {
+	push, status := u.repo_push_access(user.github_token, parsed.owner, parsed.repo_name) or {
+		return error('Could not check your push access to this repository in ${pkg_prefix}')
+	}
+	if status == 401 {
+		return error('Could not check your push access to this repository: ${login_again_message}')
+	}
+	if !push {
 		return error('You do not have push access to this repository in ${pkg_prefix}')
 	}
 }
@@ -369,7 +319,7 @@ pub fn (u UseCase) create_with_orgs(name string, vcsUrl string, description stri
 	name_lower := name.to_lower()
 	log.info().add('name', name).msg('create package')
 	if user.username == '' || !is_valid_mod_name(name_lower) {
-		return error('not valid mod name cur_user="${user.username}"')
+		return error('not valid mod name')
 	}
 
 	url := vcsUrl.replace('<', '&lt;').limit(max_package_url_len)
@@ -377,7 +327,7 @@ pub fn (u UseCase) create_with_orgs(name string, vcsUrl string, description stri
 
 	vcs_name := check_vcs_with_orgs(url, user.username, user_orgs, user.is_admin) or { return err }
 
-	resp := http.get(url) or { return error('Failed to fetch package URL') }
+	resp := u.fetch(http.FetchConfig{ url: url }) or { return error('Failed to fetch package URL') }
 	if resp.status_code == 404 {
 		return error('This package URL does not exist (404)')
 	}
@@ -394,9 +344,7 @@ pub fn (u UseCase) create_with_orgs(name string, vcsUrl string, description stri
 
 	// Determine package name prefix (user or organization)
 	pkg_prefix := resolve_package_prefix(url, user.username, user_orgs, user.is_admin)
-	u.require_repo_write_access(url, user, pkg_prefix) or {
-		return err
-	}
+	u.require_repo_write_access(url, user, pkg_prefix)!
 
 	pkg_name := pkg_prefix + '.' + name.limit(max_name_len)
 	u.packages.create_package(Package{
@@ -448,7 +396,7 @@ pub fn (u UseCase) delete(package_id int, user_id int, is_admin bool) ! {
 			return error('package ${package_id} user_id is not valid')
 		}
 		if stored_package_requires_repo_write_access(pkg, owner.username) {
-			u.require_repo_write_access(pkg.url, owner, package_prefix(pkg.name)) or { return err }
+			u.require_repo_write_access(pkg.url, owner, package_prefix(pkg.name))!
 		}
 	}
 	return u.packages.delete(package_id, pkg.user_id)
@@ -502,13 +450,8 @@ pub fn (u UseCase) update_package_stats(package_id int) ! {
 	u.packages.update_package_stars(pkg.id, any_stars.int())!
 }
 
-pub fn (u UseCase) update_package_info(package_id int, name string, url string, description string, caller_is_admin bool) ! {
-	_ := u.update_package_info_named(package_id, name, url, description, caller_is_admin)!
-}
-
-// update_package_info_named performs the same checks as update_package_info
-// and returns the resulting stored package name.
-pub fn (u UseCase) update_package_info_named(package_id int, name string, url string, description string, caller_is_admin bool) !string {
+// update_package_info updates a package and returns its stored name.
+pub fn (u UseCase) update_package_info(package_id int, name string, url string, description string, caller_is_admin bool) !string {
 	name_lower := name.to_lower()
 	if !is_valid_mod_name(name_lower) {
 		return error('not valid mod name')
@@ -525,7 +468,7 @@ pub fn (u UseCase) update_package_info_named(package_id int, name string, url st
 		return err
 	}
 
-	resp := http.get(repo_url) or { return error('Failed to fetch package URL') }
+	resp := u.fetch(http.FetchConfig{ url: repo_url }) or { return error('Failed to fetch package URL') }
 	if resp.status_code == 404 {
 		return error('This package URL does not exist (404)')
 	}
@@ -554,26 +497,11 @@ pub fn (u UseCase) update_package_info_named(package_id int, name string, url st
 		resolve_owner_prefix(repo_url, usr.username, user_orgs)
 	}
 	if !caller_is_admin {
-		u.require_repo_write_access(repo_url, usr, pkg_prefix) or {
-			return err
-		}
+		u.require_repo_write_access(repo_url, usr, pkg_prefix)!
 	}
-	new_stored_name := edited_package_name(pkg, name, pkg_prefix, caller_is_admin)
-	u.packages.update_package_info(package_id, new_stored_name, repo_url, description)!
-	return new_stored_name
-}
-
-// update_package_for_api applies an authorized package update from the JSON
-// API and returns the refreshed package, including any renamed value.
-pub fn (u UseCase) update_package_for_api(pkg Package, name string, url string, description string, caller User) !Package {
-	if !(caller.is_admin || caller.id == pkg.user_id) {
-		return error('you do not have permission to edit this package')
-	}
-	effective_url := if url == '' { pkg.url } else { url }
-	effective_description := if description == '' { pkg.description } else { description }
-	new_stored_name := u.update_package_info_named(pkg.id, name, effective_url,
-		effective_description, caller.is_admin)!
-	return u.packages.get(new_stored_name)
+	new_name := edited_package_name(pkg, name, pkg_prefix, caller_is_admin)
+	u.packages.update_package_info(package_id, new_name, repo_url, description)!
+	return new_name
 }
 
 // edited_package_name returns the stored name for a package after an edit.

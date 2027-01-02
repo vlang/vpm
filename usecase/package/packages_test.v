@@ -1,6 +1,7 @@
 module package
 
 import entity { Category, Package, User }
+import net.http
 
 // Test helper function: extract_owner_from_url
 fn test_extract_owner_from_url_https() {
@@ -260,16 +261,29 @@ fn test_parse_repo_url_rejects_unknown_host() {
 	assert false, 'should reject a host not in allowed_vcs'
 }
 
+// No test that uses this may send a request.
+fn repo_access_use_case() UseCase {
+	return UseCase{
+		categories:    FakeCategoriesRepoForDelete{}
+		packages:      FakePackagesRepoForDelete{}
+		users:         FakeUsersRepoForDelete{}
+		organizations: FakeOrganizationsRepoForDelete{}
+		fetch:         fn (config http.FetchConfig) !http.Response {
+			assert false, 'unexpected request to ${config.url}'
+			return error('unexpected request')
+		}
+	}
+}
+
 fn test_own_account_skips_repo_access_check() {
-	require_repo_write_access('https://github.com/meiseayoung/pkg', 'meiseayoung', 'meiseayoung',
-		'', false) or {
+	repo_access_use_case().require_repo_write_access('https://github.com/meiseayoung/pkg', User{ username: 'meiseayoung' }, 'meiseayoung') or {
 		assert false, 'should not check permissions for own-account submissions: ${err}'
 		return
 	}
 }
 
 fn test_repo_access_fails_without_token() {
-	require_repo_write_access('https://github.com/acme/pkg', 'someone', 'acme', '', false) or {
+	repo_access_use_case().require_repo_write_access('https://github.com/acme/pkg', User{ username: 'someone' }, 'acme') or {
 		assert err.msg().contains('push access')
 		return
 	}
@@ -277,14 +291,14 @@ fn test_repo_access_fails_without_token() {
 }
 
 fn test_require_repo_write_access_skips_check_for_admin() {
-	require_repo_write_access('https://github.com/acme/pkg', 'admin', 'acme', '', true) or {
+	repo_access_use_case().require_repo_write_access('https://github.com/acme/pkg', User{ username: 'admin', is_admin: true }, 'acme') or {
 		assert false, 'admin create should bypass the live GitHub repo-access check: ${err}'
 		return
 	}
 }
 
 fn test_flattened_personal_package_skips_access_check() {
-	require_repo_write_access('https://github.com/meiseayoung/ui', 'meiseayoung', 'ui', '', false) or {
+	repo_access_use_case().require_repo_write_access('https://github.com/meiseayoung/ui', User{ username: 'meiseayoung' }, 'ui') or {
 		assert false, 'a flattened personal package must not require a live GitHub check: ${err}'
 		return
 	}

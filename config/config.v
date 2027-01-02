@@ -1,6 +1,6 @@
 module config
 
-import crypto.sha256
+import encoding.hex
 import os
 import toml
 
@@ -19,9 +19,8 @@ pub mut:
 
 pub struct Auth {
 pub mut:
-	// Optional 32-byte-key material for encrypting stored GitHub tokens.
-	// When empty, the key is derived from jwt.secret and github.client_id.
-	token_key string
+	// AES-256 key that encrypts stored GitHub tokens. Empty: store them as they are.
+	token_key []u8
 }
 
 pub struct JWT {
@@ -39,6 +38,8 @@ pub struct HTTP {
 pub mut:
 	root_url string
 	port     int
+	// IP addresses of the reverse proxies whose X-Forwarded-For header is believed.
+	trusted_proxies []string
 }
 
 pub struct Postgres {
@@ -68,14 +69,15 @@ pub fn parse(data string) !Config {
 			secret: cfg.value('jwt.secret').default_to('very_secure_secret').string()
 		}
 		auth:         Auth{
-			token_key: cfg.value('auth.token_key').default_to('').string()
+			token_key: parse_token_key(cfg.value('auth.token_key').default_to('').string())!
 		}
 		gh:           Github{
 			client_id: cfg.value_opt('github.client_id')!.string()
 			secret:    cfg.value_opt('github.secret')!.string()
 		}
 		http:         HTTP{
-			port: cfg.value('http.port').default_to(8080).int()
+			port:            cfg.value('http.port').default_to(8080).int()
+			trusted_proxies: cfg.value('http.trusted_proxies').default_to([]toml.Any{}).array().map(it.string())
 		}
 		pg:           Postgres{
 			host:     cfg.value('postgres.host').default_to('localhost').string()
@@ -90,16 +92,15 @@ pub fn parse(data string) !Config {
 	}
 }
 
-// token_encryption_key returns a 32-byte AES-256 key for stored GitHub tokens.
-// An explicit [auth] token_key takes precedence; otherwise derive a stable key
-// from the JWT secret and GitHub OAuth client id.
-pub fn (c Config) token_encryption_key() []u8 {
-	material := if c.auth.token_key != '' {
-		c.auth.token_key
-	} else {
-		'${c.jwt.secret}:${c.gh.client_id}'
+fn parse_token_key(value string) ![]u8 {
+	if value == '' {
+		return []u8{}
 	}
-	return sha256.sum256(material.bytes())
+	key := hex.decode(value) or { []u8{} }
+	if value.len != 64 || key.len != 32 {
+		return error('auth.token_key must be 64 hexadecimal characters (32 bytes)')
+	}
+	return key
 }
 
 pub fn generate(path string) ! {

@@ -67,7 +67,7 @@ fn test_user_migration_adds_github_token() {
 		return
 	}
 
-	mut users_repo := users(db)
+	mut users_repo := users(db, []u8{})
 	seeded := users_repo.get_by_name('preexisting') or {
 		assert false, 'seeded user should still be readable after migration'
 		return
@@ -82,28 +82,8 @@ fn test_user_migration_adds_github_token() {
 		assert false, 'seeded user should still be readable after update'
 		return
 	}
-	assert user.github_token.starts_with(encrypted_token_prefix)
-	assert user.github_refresh_token == ''
-	assert user.github_token_expires_at == 0
+	assert user.github_token == 'a-real-token'
 	assert user.username == 'preexisting'
-
-	tokens := users_repo.github_tokens_for_user(seeded.id) or {
-		assert false, 'stored token should decrypt: ${err}'
-		return
-	}
-	assert tokens.access_token == 'a-real-token'
-
-	users_repo.update_github_tokens(seeded.id, 'fresh-access', 'fresh-refresh', 1_800_000_000) or {
-		assert false, 'github_tokens_for_user should roundtrip: ${err}'
-		return
-	}
-	rotated := users_repo.github_tokens_for_user(seeded.id) or {
-		assert false, 'rotated tokens should decrypt: ${err}'
-		return
-	}
-	assert rotated.access_token == 'fresh-access'
-	assert rotated.refresh_token == 'fresh-refresh'
-	assert rotated.expires_at == 1_800_000_000
 }
 
 fn test_get_by_name_after_insert() {
@@ -132,7 +112,7 @@ fn test_get_by_name_after_insert() {
 		return
 	}
 
-	mut users_repo := users(db)
+	mut users_repo := users(db, []u8{})
 	found := users_repo.get_by_name('fresh-install-user') or {
 		assert false, 'get_by_name should find the just-inserted user on a clean install'
 		return
@@ -145,4 +125,51 @@ fn test_get_by_name_after_insert() {
 		return
 	}
 	assert false, 'a raw query against "User" should fail on this schema'
+}
+
+fn test_github_tokens_are_encrypted_with_a_key() {
+	mut db, db_name := new_temp_test_db() or {
+		eprintln('skipping: no local postgres reachable: ${err}')
+		return
+	}
+	defer {
+		db.close() or {}
+		drop_temp_test_db(db_name)
+	}
+	migrate_users(db)!
+	new_user := User{
+		username: 'alice'
+	}
+	sql db {
+		insert new_user into User
+	}!
+	stored_token := fn [mut db] () !string {
+		return db.exec('SELECT github_token FROM "user"')![0].val(0)
+	}
+	key := [u8(1)].repeat(32)
+	plain := users(db, []u8{})
+	encrypted := users(db, key)
+	id := plain.get_by_name('alice')?.id
+
+	// Without a key the token is stored as it is, and stays readable when a key is configured.
+	plain.update_github_token(id, 'gho_secret')!
+	assert stored_token()! == 'gho_secret'
+	assert encrypted.get_by_id(id)?.github_token == 'gho_secret'
+
+	encrypted.update_github_token(id, 'gho_secret')!
+	first := stored_token()!
+	assert first.starts_with(encrypted_token_prefix)
+	assert !first.contains('gho_secret')
+	assert encrypted.get_by_id(id)?.github_token == 'gho_secret'
+	assert encrypted.get_by_name('alice')?.github_token == 'gho_secret'
+	encrypted.update_github_token(id, 'gho_secret')!
+	assert stored_token()! != first, 'every encryption must use a new nonce'
+
+	// Ciphertext is never returned as a token.
+	assert plain.get_by_id(id)?.github_token == ''
+	assert users(db, [u8(2)].repeat(32)).get_by_id(id)?.github_token == ''
+	db.exec('UPDATE "user" SET github_token = left(github_token, -2)')!
+	assert encrypted.get_by_id(id)?.github_token == ''
+	db.exec('UPDATE "user" SET github_token = \'enc:v1:zz\'')!
+	assert encrypted.get_by_id(id)?.github_token == ''
 }
