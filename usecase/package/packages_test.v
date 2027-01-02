@@ -823,3 +823,70 @@ fn test_set_package_categories_can_clear() {
 	assert log.ids.len == 0
 	assert log.stats == [1, 2]
 }
+
+fn test_is_valid_mod_name_rejects_dot_traversal_and_empty_segments() {
+	assert is_valid_mod_name('..') == false
+	assert is_valid_mod_name('.foo') == false
+	assert is_valid_mod_name('foo.') == false
+	assert is_valid_mod_name('a..b') == false
+	assert is_valid_mod_name('org.sub.pkg') == true
+}
+
+fn test_parse_repo_url_rejects_traversal_userinfo_and_missing_repo() {
+	for bad in [
+		'https://github.com/owner',
+		'https://github.com/owner/',
+		'https://github.com/owner/repo/../other',
+		'https://github.com/owner/repo/./sub',
+		'https://github.com/user@evil.com/repo',
+		'https://github.com/owner/repo with space',
+		'https://github.com/owner/repo\\bad',
+	] {
+		if _ := parse_repo_url(bad) {
+			assert false, 'expected unsafe/incomplete URL to fail: ${bad}'
+		}
+	}
+}
+
+fn test_validate_package_pin_integrity() {
+	sha1 := '0123456789abcdef0123456789abcdef01234567'
+	sha256 := '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+
+	parsed := validate_package_pin(PackagePin{
+		name:   'vlang.vsl'
+		url:    'https://github.com/vlang/vsl.git'
+		rev:    sha1
+		digest: sha256
+	}) or {
+		assert false, 'valid pin must pass: ${err}'
+		return
+	}
+	assert parsed.owner == 'vlang'
+	assert parsed.repo_name == 'vsl'
+
+	if _ := validate_package_pin(PackagePin{
+		name: 'vlang.vsl'
+		url:  'https://github.com/vlang/vsl'
+		rev:  'not-a-hex-sha'
+	})
+	{
+		assert false, 'invalid rev must be rejected'
+	}
+
+	if _ := validate_package_pin(PackagePin{
+		name:   'vlang.vsl'
+		url:    'https://github.com/vlang/vsl'
+		digest: 'abcd'
+	})
+	{
+		assert false, 'short digest must be rejected'
+	}
+
+	if _ := validate_package_pin(PackagePin{
+		name: '../evil'
+		url:  'https://github.com/vlang/vsl'
+	})
+	{
+		assert false, 'unsafe module name must be rejected'
+	}
+}
